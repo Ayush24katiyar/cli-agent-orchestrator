@@ -8217,8 +8217,9 @@ def get_output(terminal_id: str, mode: OutputMode = OutputMode.FULL) -> str:
     snapshot when complete history is required.
 
     ``SCREEN`` mode returns the backend's rendered current screen as plain text.
-    It reads directly from the backend with ``visible_only=True`` and
-    ``strip_escapes=True``, never from the StatusMonitor buffer. Trailing
+    It reads directly from the backend (``TerminalBackend.get_screen``: the
+    ``visible_only=True``, ``strip_escapes=True`` read, where a failed read
+    raises instead of returning ``""``), never from the StatusMonitor buffer. Trailing
     blank lines are dropped; leading and inner layout is preserved. On tmux
     this is the exact visible pane; on herdr CLI it is an approximation (the
     50 most recent rendered lines); on herdr app it is ``terminal.read`` with
@@ -8253,12 +8254,9 @@ def get_output(terminal_id: str, mode: OutputMode = OutputMode.FULL) -> str:
             raise ValueError(f"Terminal '{terminal_id}' not found")
 
         if mode == OutputMode.SCREEN:
-            screen = get_backend().get_history(
-                metadata["tmux_session"],
-                metadata["tmux_window"],
-                visible_only=True,
-                strip_escapes=True,
-            )
+            # get_screen, not get_history: a read the backend could not make
+            # raises (a 500 at the API) instead of reading as an empty screen.
+            screen = get_backend().get_screen(metadata["tmux_session"], metadata["tmux_window"])
             lines = screen.split("\n")
             while lines and not lines[-1].strip():
                 lines.pop()

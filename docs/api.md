@@ -537,7 +537,8 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   not a history. On tmux this is `capture-pane -S 0` (the visible pane, no
   scrollback); on herdr CLI it is an approximation (the 50 most recent rendered
   lines); on herdr app it is `terminal.read` with `lines=0` (screen only, plain
-  text). Takes the same read, write or admin scope as `mode=full`. Clients that
+  text). On the herdr backends a screen that could not be read answers 500
+  rather than an empty `output`. Takes the same read, write or admin scope as `mode=full`. Clients that
   need to show the user what the terminal is displaying (e.g. the CAO Shelf
   "Needs you" card) can use this mode.
 - `GET /terminals/{terminal_id}/answer-options` lists the quick replies CAO can

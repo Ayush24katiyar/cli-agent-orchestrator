@@ -124,7 +124,11 @@ curl -s "http://localhost:9889/terminals/<terminal-id>/output?mode=last"
 escapes, trailing blank lines stripped). It reads the visible viewport directly from
 the backend, not the StatusMonitor buffer. On tmux this is the exact visible pane;
 on herdr CLI it is the 50 most recent rendered lines; on herdr app it is
-`terminal.read` with `lines=0` (screen only).
+`terminal.read` with `lines=0` (screen only). On both herdr backends a screen that
+could not be read answers HTTP 500 (`TerminalBackend.get_screen`), not an empty
+`output`. On tmux a missing session or window is 404 as for `mode=full`, but a
+`capture-pane` that fails without libtmux raising still reads as `""`
+(`clients/tmux.py` `get_history`).
 `GET /terminals/<terminal-id>` re-detects the status; `GET /sessions/cao-<id>/terminals`
 lists every terminal with `provider`, `status` and `identity_verified`.
 
@@ -355,7 +359,8 @@ including when the terminal omits the column (for example, `ESC [ H`).
 - **`mode=last` reads the Vibe session journal, not the pane.** `mode=full` returns
   the rolling buffer of raw pane output, and captures the pane, which holds only Vibe's
   visible rows, only when that buffer is empty (`terminal_service.get_output`).
-  `mode=screen` captures only the visible rows, as plain text, every time. The
+  On tmux, `mode=screen` captures only the visible rows, as plain text, every time; on
+  herdr CLI it is the 50-line approximation described under `mode=screen` above. The
   journal is under `logs/vibe/<terminal-id>/sessions/` in the CAO home. It stays when the terminal is deleted; `cleanup_old_data()` at `cao-server`
   start deletes `logs/vibe/<terminal-id>/` once the terminal record is gone and nothing
   in the directory changed for 14 days (`RETENTION_DAYS`, `services/cleanup_service.py`).

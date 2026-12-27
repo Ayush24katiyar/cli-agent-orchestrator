@@ -2174,9 +2174,32 @@ class TestGetTerminalOutput:
         assert data["mode"] == "screen"
 
     def test_get_output_unknown_mode_is_422(self, client):
-        """An unrecognised mode is rejected by FastAPI's enum validation."""
+        """An unrecognised mode is rejected by FastAPI's enum validation.
+
+        Pins existing behaviour (it held before mode=screen): the CAO Shelf
+        reads this 422 from an older server as "no mode=screen here"."""
         response = client.get("/terminals/abcd1234/output?mode=bogus")
         assert response.status_code == 422
+
+    def test_get_output_screen_failed_read_is_500(self, client):
+        """A screen the backend could not read is an error, never an empty 200."""
+        from cli_agent_orchestrator.backends.base import TerminalBackendError
+
+        with patch("cli_agent_orchestrator.api.main.terminal_service") as mock_svc:
+            mock_svc.get_output.side_effect = TerminalBackendError("herdr pane read failed")
+
+            response = client.get("/terminals/abcd1234/output?mode=screen")
+
+        assert response.status_code == 500
+
+    def test_get_output_screen_empty_screen_is_200(self, client):
+        with patch("cli_agent_orchestrator.api.main.terminal_service") as mock_svc:
+            mock_svc.get_output.return_value = ""
+
+            response = client.get("/terminals/abcd1234/output?mode=screen")
+
+        assert response.status_code == 200
+        assert response.json() == {"output": "", "mode": "screen"}
 
     def test_get_output_terminal_not_found(self, client):
         """GET /terminals/{id}/output returns 404 for nonexistent terminal."""
