@@ -5,8 +5,22 @@ each other. The CAO Shelf is a plugin for the Hermes desktop app. It shows every
 session as a card, sorted into tiers (**Needs you**, **Live**, **Parked**, **Stale**). It has
 controls to ask a conductor, answer a waiting terminal, start a session and stop a session.
 
-This version does not have remote control (no chat). It does not read CAO output into a
-chat.
+The page shows and drives CAO as the Kiro Crew CAO Shelf page does, with the same words and
+layout: the tier tags, the conductor line and helper chips, the terminals table under the
+session name, the Ask form, the answer box, the error and orphan notes, the CAO and backend
+banners and empty states, the Start dialog (Profile, Provider, Working directory, First
+message, Session name, Model) and the Stop and Clean up stale dialogs. It reuses the shared
+logic and stylesheet in `../shelf-core/ui/`. The stylesheet's colour tokens are renamed to
+`--cs-*` and read from the Hermes theme (`ui/src/styles.ts`), so the Hermes kit's own tokens
+inside the page are left as they are.
+
+Kept from the Hermes page: the **NEEDS YOU: *N*** count in the title (the Hermes sidebar has
+no badge for a plugin item), the CAO address and version line, a new read of a waiting prompt
+every 10 seconds, the **Sends at once:** label on suggested answers and the typed answer
+next to them.
+
+This version does not have remote control (no chat, no relay routes). It does not read CAO
+output into a chat.
 
 For install, configuration, a guided tour, troubleshooting and removal, see the
 [comprehensive documentation](../../../examples/ui/apps/cao-shelf/hermes/README.md) in

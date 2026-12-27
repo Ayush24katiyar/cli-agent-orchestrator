@@ -15,6 +15,11 @@ Status: design. Phases 0a, 0b, 1a, 1b, 1c and 2a are done; 2b is in review. Code
 - **2b (in review).** Hermes `GET /history` and `GET /sessions/{name}/history/{id}/rows`
   routes; the page gains the history drawer, All history, Settings, tier toggles, the
   terminal status line, stale dimming, a live region and the NEEDS YOU count in the header.
+- **Page parity (PR #2048).** The Hermes page shows and drives CAO as the Kiro Crew page does,
+  except remote control: the card, Ask form, answer box, error and orphan notes, Start dialog
+  (with Provider), Stop and Clean up stale dialogs, banners and empty states follow the Kiro
+  Crew components and words, on the shared `logic/*`, `Section` and stylesheet. Rows 1-5, 11
+  and 24 of §1 say what is the same and what is Hermes-only.
 
 `model_honored` flows from CAO through `Actions.start()` and the relay Start
 path to the dialog, which warns when CAO did not apply the requested model.
@@ -43,17 +48,17 @@ Schemas: [`shelf-core/schemas/`](../../../../../apps/cao-shelf/shelf-core/schema
 
 | # | Feature | Kiro Crew file:line | Hermes file:line | Gap |
 |---|---------|---------------------|------------------|-----|
-| 1 | Shelf page (tiers, cards, counts) | `ui/src/App.tsx:67-296` | `ui/src/App.tsx:43-207` | Parity since phase 2b, except the nav badge (row 10). |
-| 2 | Ask conductor | `ui/src/components/AskForm.tsx:1-82` | `ui/src/components/SessionCard.tsx:38-48` | Parity. Both call `Actions.ask` (`cao_shelf/actions.py:285-314`). |
-| 3 | Answer terminal | `ui/src/components/AnswerBox.tsx:1-200` | `ui/src/components/AnswerBox.tsx:1-170` | Parity. Both call `Actions.answer` (`actions.py:443-491`). |
-| 4 | Start session | `ui/src/components/StartDialog.tsx:1-172` | `ui/src/components/StartDialog.tsx:1-142` | Parity. No relay option on Hermes. |
-| 5 | Stop / cleanup | `ui/src/components/StopDialog.tsx:1-156` | `ui/src/components/StopDialog.tsx:1-90` | Parity. |
+| 1 | Shelf page (tiers, cards, counts) | `ui/src/App.tsx:35-253`, `components/SessionCard.tsx:1-141` | `ui/src/App.tsx:48-294`, `ui/src/components/SessionCard.tsx:1-149` | Parity since PR #2048, except remote control (row 12) and the nav badge (row 10): the tier tag, conductor line, helper chips, terminals table, no-conductor and orphan notes, sections and empty-tier texts (shared `Section`), CAO problem texts (shared `caoProblem`) with the snapshot banner, the Lost contact banner, the three empty states, Clean up stale and the hidden-sessions note. The page reads with `since` and stops while hidden (shared `useShelfCore`). The shared stylesheet is read on `--cs-*` tokens set from the Hermes theme (`ui/src/styles.ts`). Hermes-only: the CAO address and version line. |
+| 2 | Ask conductor | `ui/src/components/AskForm.tsx:1-75` | `ui/src/components/AskForm.tsx:1-103` | Parity since PR #2048: a form opened by Ask, focus in the field, Escape closes it, 8,000 characters, Sent, the outcome on the card, `conflict_changed` with Reload. Both call `Actions.ask` (`cao_shelf/actions.py:427`). |
+| 3 | Answer terminal | `ui/src/components/AnswerBox.tsx:1-200` | `ui/src/components/AnswerBox.tsx:1-240` | Parity since PR #2048 (the card lists the backend's `asks`, and an error terminal shows `ErrorNeed`). Hermes-only: the prompt is read again every 10 s, suggested answers carry **Sends at once:**, and the typed answer stays next to them. Both call `Actions.answer` (`actions.py:642`). |
+| 4 | Start session | `ui/src/components/StartDialog.tsx:1-226` | `ui/src/components/StartDialog.tsx:1-204` | Parity since PR #2048 (Provider, profile description, loading and empty profile lists, session-name check, labels, dirty-close guard, refresh after start). No relay option on Hermes. Both call `Actions.start` (`actions.py:715`). |
+| 5 | Stop / cleanup | `ui/src/components/StopDialog.tsx:1-147` | `ui/src/components/StopDialog.tsx:1-172` | Parity since PR #2048: the list is made in the dialog, nothing ticked at first, Heads up, acknowledgement, results with Done, `plan_expired`, Clean up stale with Select all. Hermes also lists a ticked session the answer leaves out as not confirmed. Both call `Actions.stop_plan`/`stop_execute` (`actions.py:781,866`). |
 | 6 | History drawer | `ui/src/components/HistoryDrawer.tsx:1-86` | `ui/src/components/HistoryDrawer.tsx:1-114`; routes `plugin_api.py:258-271`. | Parity (phase 2b). |
 | 7 | All history | `ui/src/components/AllHistory.tsx:1-47` | `ui/src/components/AllHistory.tsx:1-60`; route `plugin_api.py:252-255`. | Parity (phase 2b). |
 | 8 | Settings panel | `ui/src/components/Settings.tsx:1-86` | `ui/src/components/Settings.tsx:1-104`; routes `plugin_api.py:227-243`. | Parity (phase 2b). |
 | 9 | Tier toggles | `ui/src/components/TierToggles.tsx:1-52` | `ui/src/components/TierToggles.tsx:1-46`. | Parity (phase 2b). |
-| 10 | Nav badge | `App.tsx:245-248`, `useNavBadge()` | Registered at `ui/src/App.tsx:220-224`, no badge; the count is in the page header (`ui/src/App.tsx:121-124`). | `SidebarNavContribution` has no badge field (see §4.5). |
-| 11 | Stale dimming | `App.tsx:117-134` | `ui/src/components/SessionCard.tsx` (`opacity-60` on a stale card). | Parity (phase 2b). |
+| 10 | Nav badge | `App.tsx:40,63-66`, `useNavBadge()` | Registered at `ui/src/App.tsx:307-310`, no badge; the count is in the page header (`ui/src/App.tsx:229`). | `SidebarNavContribution` has no badge field (see §4.5). |
+| 11 | Stale dimming | `App.tsx:171-173`, shared `.cs-k-stale` | `ui/src/App.tsx:200`, `ui/src/components/SessionCard.tsx:35-39` (shared `.cs-k-stale`). | Parity. |
 | 12 | Remote control | `agents/cao-remote-control.json`, `Relays` class, `ChatGateway`/`GatewayClient`, `http.py` relay routes | Missing entirely. `plugin_api.py:48-54` imports neither `relays` nor `gateway`. | Largest gap. Dashboard WebSocket transport (§3.2 Option W), not api_server REST. |
 | 13 | Remote-control agent | `agents/cao-remote-control.json:6-11` (5 tools, bash/fs deny) | No agent. | A locked-down profile replaces it (§3.3). |
 | 14 | Relay risk disclosure | `RISK`/`RISK_DETAIL` in `relays.py` | Missing. | Host-specific text: Kiro Crew keeps its `RISK`/`RISK_DETAIL`; Hermes gets its own `HERMES_RISK`/`HERMES_RISK_DETAIL` (§3.7). |
@@ -66,7 +71,7 @@ Schemas: [`shelf-core/schemas/`](../../../../../apps/cao-shelf/shelf-core/schema
 | 21 | Unit tests | `kiro-crew/tests/` (8 files, 60+ tests) | `hermes/tests/` (3 Python files; page tests in `hermes/tests/page/`) | Missing relay tests. |
 | 22 | E2E tests | `kiro-crew/e2e/` (14 Playwright journeys) | Missing. | See §6. |
 | 23 | Data files | `data/{config,ledger,relays}.json` | `plugin-data/cao-shelf/{config,ledger}.json` | `relays.json` follows relay work. |
-| 24 | Live region | `App.tsx:239-244` | `ui/src/App.tsx:149-152`. | Parity (phase 2b). |
+| 24 | Live region | `App.tsx:244-246` | `ui/src/App.tsx:255-258`. | Parity. |
 
 ---
 
