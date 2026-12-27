@@ -226,6 +226,12 @@ function Section({ title, count, empty, children }) {
     count === 0 ? empty ? /* @__PURE__ */ jsx("p", { className: "cs-none", children: empty }) : null : /* @__PURE__ */ jsx("div", { className: "cs-grid", children })
   ] });
 }
+const START_TIMEOUT_FALLBACK_SECONDS = 445;
+const START_TIMEOUT_MARGIN_SECONDS = 15;
+function startTimeoutMs(seconds) {
+  const s = typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0 ? seconds : START_TIMEOUT_FALLBACK_SECONDS;
+  return Math.round((s + START_TIMEOUT_MARGIN_SECONDS) * 1e3);
+}
 function toShelfError(e) {
   const err = e;
   if (err?.error && typeof err.error.code === "string") {
@@ -258,6 +264,7 @@ async function call(rest, path, options) {
   return result;
 }
 function makeApi(rest) {
+  let startSeconds = void 0;
   return {
     shelf: (since) => call(rest, since === null ? "/shelf" : `/shelf?since=${since}`),
     history: (name) => call(rest, `/sessions/${enc(name)}/history`),
@@ -266,8 +273,12 @@ function makeApi(rest) {
     prompt: (id) => call(rest, `/terminals/${enc(id)}/prompt`),
     ask: (name, body) => call(rest, `/sessions/${enc(name)}/ask`, { method: "POST", body }),
     answer: (id, body) => call(rest, `/terminals/${enc(id)}/answer`, { method: "POST", body }),
-    profiles: () => call(rest, "/profiles"),
-    start: (body) => call(rest, "/sessions", { method: "POST", body }),
+    profiles: () => call(rest, "/profiles").then((r) => {
+      if (r && r.start_timeout_seconds !== void 0) startSeconds = r.start_timeout_seconds;
+      return r;
+    }),
+    // only the Start waits past the host's default: CAO answers it after the CLI is ready
+    start: (body) => call(rest, "/sessions", { method: "POST", body, timeoutMs: startTimeoutMs(startSeconds) }),
     stopPlan: (body) => call(rest, "/stop/plan", { method: "POST", body }),
     stopExecute: (body) => call(rest, "/stop/execute", { method: "POST", body }),
     getConfig: () => call(rest, "/config"),

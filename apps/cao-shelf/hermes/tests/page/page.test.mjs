@@ -38,7 +38,7 @@ async function mount(routes) {
   let page = null
   plugin.register({
     rest: (path, opts = {}) => {
-      calls.push({ path, method: opts.method || 'GET', body: opts.body })
+      calls.push({ path, method: opts.method || 'GET', body: opts.body, timeoutMs: opts.timeoutMs })
       // the shelf poll sends ?since=<revision>; a route is keyed by its path without the query
       const handler = routes[`${opts.method || 'GET'} ${path.split('?')[0]}`]
       if (!handler) return Promise.reject(new Error(`no route ${path}`))
@@ -307,6 +307,48 @@ test('start: the notice names the session CAO started', async () => {
   assert.equal(sent('/sessions')[0].body.working_directory, '/tmp/x')
   assert.equal(dialog(), null, 'the dialog closes')
   assert.ok(document.querySelector('[data-testid=live-region]').textContent.includes('Session cao-quiet-otter started'))
+})
+
+test('start: the Start waits the backend Start time plus 15 s, and only the Start sets a timeout', async () => {
+  await mount({
+    'GET /shelf': () => shelf(UP, []),
+    'GET /profiles': () => ({ profiles: [{ name: 'dev' }], start_timeout_seconds: 445 }),
+    'POST /sessions': () => ({ session: 's1', conductor_id: 'c1' })
+  })
+  await click(button('Start session'))
+  await type(field('Working directory (required)'), '/tmp/x')
+  await click(button('Start'))
+  assert.equal(sent('/sessions')[0].timeoutMs, 460000)
+  assert.deepEqual(calls.filter(c => c.path !== '/sessions').map(c => c.timeoutMs).filter(t => t !== undefined), [])
+})
+
+test('start: a backend without start_timeout_seconds gets the fallback wait', async () => {
+  await mount({
+    'GET /shelf': () => shelf(UP, []),
+    'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
+    'POST /sessions': () => ({ session: 's1', conductor_id: 'c1' })
+  })
+  await click(button('Start session'))
+  await type(field('Working directory (required)'), '/tmp/x')
+  await click(button('Start'))
+  assert.equal(sent('/sessions')[0].timeoutMs, (445 + 15) * 1000)
+})
+
+test('start: a Start CAO is still running keeps the dialog open and says to check the shelf', async () => {
+  const still = 'CAO is still starting the session. It appears on the shelf if it starts; check the shelf before you start it again.'
+  await mount({
+    'GET /shelf': () => shelf(UP, []),
+    'GET /profiles': () => ({ profiles: [{ name: 'dev' }], start_timeout_seconds: 445 }),
+    'POST /sessions': () => {
+      throw { status: 504, error: { code: 'cao_timeout', message: still, retryable: false, detail: { reason: 'still_starting' } } }
+    }
+  })
+  await click(button('Start session'))
+  await type(field('Working directory (required)'), '/tmp/x')
+  await click(button('Start'))
+  assert.ok(dialog(), 'the dialog stays')
+  assert.equal(dialog().querySelector('[role=alert]').textContent.includes(still), true)
+  assert.ok(!text().includes('Try again'))
 })
 
 // --------------------------------------------------------------------------------------- answer

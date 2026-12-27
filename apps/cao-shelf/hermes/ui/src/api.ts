@@ -30,8 +30,31 @@ import type {
 
 export type { ShelfError } from 'shelf-core-ui/api'
 
+/** `ctx.rest`. The Hermes host gives up on a request after its default 30 s unless `timeoutMs` says otherwise. */
 export interface PluginRest {
-  (path: string, options?: { method?: string; body?: unknown }): Promise<unknown>
+  (path: string, options?: RestOptions): Promise<unknown>
+}
+
+export interface RestOptions {
+  method?: string
+  body?: unknown
+  timeoutMs?: number
+}
+
+/** The backend's wait for a Start at CAO's default provider_init_timeout (actions.start_timeout_seconds),
+ *  used until a /profiles reply says the real one. */
+export const START_TIMEOUT_FALLBACK_SECONDS = 445
+/** How much longer than the backend the page waits for a Start, so the backend's own answer arrives first. */
+export const START_TIMEOUT_MARGIN_SECONDS = 15
+
+/** GET /profiles with `start_timeout_seconds`, which the schema declares outside the generated types
+ *  (actions.schema.json, Profiles `$comment`). */
+type ProfilesWithStart = Profiles & { start_timeout_seconds?: unknown }
+
+/** The `timeoutMs` for a Start that the backend waits `seconds` for. */
+export function startTimeoutMs(seconds: unknown): number {
+  const s = typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0 ? seconds : START_TIMEOUT_FALLBACK_SECONDS
+  return Math.round((s + START_TIMEOUT_MARGIN_SECONDS) * 1000)
 }
 
 export function toShelfError(e: unknown): ShelfError {
@@ -62,7 +85,7 @@ function messageOf(err: unknown): string {
 
 const enc = encodeURIComponent
 
-async function call<T>(rest: PluginRest, path: string, options?: { method?: string; body?: unknown }): Promise<T> {
+async function call<T>(rest: PluginRest, path: string, options?: RestOptions): Promise<T> {
   const result = await rest(path, options)
   const r = result as { error?: ApiError }
   if (r?.error && typeof r.error.code === 'string') throw r
@@ -70,6 +93,8 @@ async function call<T>(rest: PluginRest, path: string, options?: { method?: stri
 }
 
 export function makeApi(rest: PluginRest): ShelfApi {
+  // the backend's Start wait, from the last /profiles reply (the Start dialog reads it before Start is on)
+  let startSeconds: unknown = undefined
   return {
     shelf: (since: number | null) => call<ShelfResponse | Unchanged>(rest, since === null ? '/shelf' : `/shelf?since=${since}`),
     history: (name: string) => call<HistoryResponse>(rest, `/sessions/${enc(name)}/history`),
@@ -78,8 +103,13 @@ export function makeApi(rest: PluginRest): ShelfApi {
     prompt: (id: string) => call<PromptResponse>(rest, `/terminals/${enc(id)}/prompt`),
     ask: (name: string, body: AskRequest) => call<AskResponse>(rest, `/sessions/${enc(name)}/ask`, { method: 'POST', body }),
     answer: (id: string, body: AnswerRequest) => call<AnswerResponse>(rest, `/terminals/${enc(id)}/answer`, { method: 'POST', body }),
-    profiles: () => call<Profiles>(rest, '/profiles'),
-    start: (body: StartRequest) => call<StartResponse>(rest, '/sessions', { method: 'POST', body }),
+    profiles: () =>
+      call<ProfilesWithStart>(rest, '/profiles').then(r => {
+        if (r && r.start_timeout_seconds !== undefined) startSeconds = r.start_timeout_seconds
+        return r
+      }),
+    // only the Start waits past the host's default: CAO answers it after the CLI is ready
+    start: (body: StartRequest) => call<StartResponse>(rest, '/sessions', { method: 'POST', body, timeoutMs: startTimeoutMs(startSeconds) }),
     stopPlan: (body: StopPlanRequest) => call<StopPlan>(rest, '/stop/plan', { method: 'POST', body }),
     stopExecute: (body: StopExecuteRequest) => call<StopExecuteResponse>(rest, '/stop/execute', { method: 'POST', body }),
     getConfig: () => call<Config>(rest, '/config'),

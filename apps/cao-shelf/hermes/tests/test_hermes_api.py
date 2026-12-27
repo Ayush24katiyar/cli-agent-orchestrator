@@ -399,3 +399,51 @@ def test_each_profile_data_directory_keeps_its_own_runtime(tmp_path, monkeypatch
         plugin_api.reset_runtime_for_tests()
     assert plugin_api._built == {}
     assert not any(p.running() for p in pollers)
+
+
+class _StubWriter:
+    """The write client of the shared runtime, without a CAO."""
+
+    def __init__(self, start_error=None):
+        self.start_error = start_error
+        self.read_timeouts = []
+
+    def list_profiles(self):
+        return [{"name": "developer", "description": "writes code"}]
+
+    def create_session(self, **kwargs):
+        self.read_timeouts.append(kwargs["read_timeout"])
+        raise self.start_error
+
+
+def test_profiles_say_the_start_wait_from_cao_health(client, monkeypatch):
+    """The shared ``Actions`` serves ``start_timeout_seconds``; it follows CAO's
+    ``provider_init_timeout`` from the poller's health read (120 s here, so 4 x 120 + 75)."""
+    _, _, poller, actions = plugin_api.runtime()
+    monkeypatch.setattr(actions, "_writer", lambda: _StubWriter())
+    monkeypatch.setattr(poller, "provider_init_timeout", lambda: 120)
+    body = client.get("/api/plugins/cao-shelf/profiles").json()
+    assert body["start_timeout_seconds"] == 555
+    assert [p["name"] for p in body["profiles"]] == ["developer"]
+
+
+def test_a_start_cao_is_still_running_is_a_504_that_is_not_retryable(client, monkeypatch):
+    from cao_shelf.errors import ShelfError
+
+    _, _, poller, actions = plugin_api.runtime()
+    writer = _StubWriter(ShelfError("cao_timeout", "CAO did not answer in time"))
+    monkeypatch.setattr(actions, "_writer", lambda: writer)
+    response = client.post(
+        "/api/plugins/cao-shelf/sessions",
+        json={
+            "idempotency_key": "k" * 32,
+            "agent_profile": "analysis_supervisor",
+            "working_directory": "/work/project",
+        },
+    )
+    assert response.status_code == 504
+    error = response.json()["error"]
+    assert error["code"] == "cao_timeout" and error["retryable"] is False
+    assert error["message"].startswith("CAO is still starting the session.")
+    assert error["detail"] == {"reason": "still_starting"}
+    assert writer.read_timeouts == [445.0]  # no provider_init_timeout read: CAO's default 60 s

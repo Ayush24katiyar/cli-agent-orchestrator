@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { makeApi, toShelfError, messageOf } from '../src/api'
+import { makeApi, toShelfError, messageOf, startTimeoutMs, type RestOptions, START_TIMEOUT_FALLBACK_SECONDS, START_TIMEOUT_MARGIN_SECONDS } from '../src/api'
 
 describe('toShelfError', () => {
   it('extracts a shelf-core error envelope', () => {
@@ -97,6 +97,43 @@ describe('makeApi', () => {
     await api.start({ idempotency_key: 'k', agent_profile: 'dev', working_directory: '/tmp' })
     expect(calls[0].path).toBe('/sessions')
     expect(calls[0].method).toBe('POST')
+  })
+
+  it('start waits the backend Start time plus the margin, the fallback before /profiles says it', async () => {
+    const opts: Array<RestOptions | undefined> = []
+    let profilesReply: unknown = { profiles: [], start_timeout_seconds: 505 }
+    const rest = vi.fn((path: string, o?: RestOptions) => {
+      opts.push(o)
+      return Promise.resolve(path === '/profiles' ? profilesReply : {})
+    })
+    const api = makeApi(rest)
+    await api.start({ idempotency_key: 'k', agent_profile: 'dev', working_directory: '/tmp' })
+    expect(opts[0]?.timeoutMs).toBe((START_TIMEOUT_FALLBACK_SECONDS + START_TIMEOUT_MARGIN_SECONDS) * 1000)
+    await api.profiles()
+    await api.start({ idempotency_key: 'k', agent_profile: 'dev', working_directory: '/tmp' })
+    expect(opts[2]?.timeoutMs).toBe((505 + START_TIMEOUT_MARGIN_SECONDS) * 1000)
+    // an older backend's reply without the field keeps the last value; a bad one falls back
+    profilesReply = { profiles: [] }
+    await api.profiles()
+    await api.start({ idempotency_key: 'k', agent_profile: 'dev', working_directory: '/tmp' })
+    expect(opts[4]?.timeoutMs).toBe((505 + START_TIMEOUT_MARGIN_SECONDS) * 1000)
+    profilesReply = { profiles: [], start_timeout_seconds: 'soon' }
+    await api.profiles()
+    await api.start({ idempotency_key: 'k', agent_profile: 'dev', working_directory: '/tmp' })
+    expect(opts[6]?.timeoutMs).toBe((START_TIMEOUT_FALLBACK_SECONDS + START_TIMEOUT_MARGIN_SECONDS) * 1000)
+    // no other call sets its own timeout
+    expect(opts[1]?.timeoutMs).toBeUndefined()
+    await api.ask('s', { message: 'm', conductor_id: 'c' })
+    expect(opts[8]?.timeoutMs).toBeUndefined()
+  })
+
+  it('startTimeoutMs refuses a value that is not a positive number', () => {
+    const fallback = (START_TIMEOUT_FALLBACK_SECONDS + START_TIMEOUT_MARGIN_SECONDS) * 1000
+    expect(startTimeoutMs(0)).toBe(fallback)
+    expect(startTimeoutMs(-5)).toBe(fallback)
+    expect(startTimeoutMs(Number.NaN)).toBe(fallback)
+    expect(startTimeoutMs(null)).toBe(fallback)
+    expect(startTimeoutMs(100)).toBe((100 + START_TIMEOUT_MARGIN_SECONDS) * 1000)
   })
 
   it('stopPlan sends POST /stop/plan', async () => {
