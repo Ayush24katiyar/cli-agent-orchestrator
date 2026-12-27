@@ -1,139 +1,149 @@
-import { Badge, Button, Input, StatusDot } from '@hermes/plugin-sdk'
-import { useState } from 'react'
-import { helperName } from 'shelf-core-ui/format'
-import { deliveryText } from 'shelf-core-ui/logic/answers'
-import { MAX_CHIPS } from 'shelf-core-ui/logic/shelf'
-import type { Session, Terminal } from 'shelf-core-ui/types'
-import { messageOf } from '../api'
+import { Badge, Button } from '@hermes/plugin-sdk'
+import { useId, useState } from 'react'
+import { ageWords, helperName } from 'shelf-core-ui/format'
+import { MAX_CHIPS, POLL_NOTE, statusText, tagText, TIER_WORD } from 'shelf-core-ui/logic/shelf'
+import type { Session } from 'shelf-core-ui/types'
 import { useShelfCtx } from '../context'
-import { AnswerBox } from './AnswerBox'
+import { AnswerBox, ErrorNeed } from './AnswerBox'
+import { AskForm } from './AskForm'
 import { HistoryDrawer } from './HistoryDrawer'
-import { StopDialog } from './StopDialog'
+import { badgeVariant, Chip, Dot } from './kit'
 
-// terminal status to the Hermes StatusDot tone (the host kit's own words)
-const TONE: Record<string, string> = {
-  processing: 'good',
-  waiting_user_answer: 'warn',
-  error: 'bad',
-  completed: 'muted',
-  idle: 'muted',
-  unknown: 'muted',
-}
-
-export function SessionCard({ session, onNotice }: {
-  session: Session
-  onNotice: (msg: string) => void
-}) {
-  const { api, disabledReason } = useShelfCtx()
-  const [text, setText] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [plan, setPlan] = useState<Record<string, unknown> | null>(null)
+/** One CAO session, laid out as the Kiro Crew card, without Remote control. */
+export function SessionCard({ s, onStop }: { s: Session; onStop: (name: string) => void }) {
+  const { now, disabledReason, reasonId } = useShelfCtx()
+  const id = useId()
+  const [expanded, setExpanded] = useState(false)
+  const [ask, setAsk] = useState(false)
   const [hist, setHist] = useState(false)
-  const conductor = session.conductor
-  const stale = session.tier === 'stale'
-  const waiting = [conductor as Terminal | null, ...(session.helpers || [])].filter(
-    (t): t is Terminal => t != null && t.status === 'waiting_user_answer'
-  )
-
-  const ask = () => {
-    if (!conductor || !text.trim()) return
-    setBusy(true)
-    api.ask(session.name, { message: text.trim(), conductor_id: conductor.id })
-      .then(res => {
-        onNotice(deliveryText(res.delivery ?? '', session.name))
-        setText('')
-      })
-      .catch(err => onNotice(messageOf(err)))
-      .finally(() => setBusy(false))
-  }
-
-  const stop = () => {
-    setBusy(true)
-    api.stopPlan({ scope: 'named', sessions: [session.name] })
-      .then(res => setPlan(res as unknown as Record<string, unknown>))
-      .catch(err => onNotice(messageOf(err)))
-      .finally(() => setBusy(false))
-  }
+  const c = s.conductor
+  // Without a conductor the first terminal is an orphaned helper: it gets a chip like the others.
+  const chipped = s.conductor_missing ? [c, ...s.helpers] : s.helpers
+  const shown = chipped.slice(0, MAX_CHIPS)
+  const more = chipped.length - shown.length
+  const all = [c, ...s.helpers]
+  const orphans = all.filter(t => t.orphan)
+  const askOff = s.conductor_missing
+  const askReason = askOff ? 'This session has no conductor, so there is nobody to ask.' : disabledReason
+  const hasError = s.tier === 'needs_you' && s.tier_reason === 'error'
+  const stale = s.tier === 'stale'
+  // a turned-off control points at the reason already on screen: the no-conductor note or the banner
+  const offNote = `${id}-off`
+  const askDescribed = askOff ? offNote : reasonId
 
   return (
-    <div
-      className={`flex flex-col gap-2 rounded-[4px] p-3 shadow-[inset_0_0_0_1px_var(--ui-stroke-secondary)]${stale ? ' opacity-60' : ''}`}
-      data-session={session.name}
+    <article
+      className={`cs-card cs-k-${s.tier}${hasError ? ' cs-err' : ''}`}
+      aria-label={`session ${s.name}, ${TIER_WORD[s.tier]}`}
+      data-session={s.name}
       data-stale={stale ? 'true' : undefined}
     >
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <StatusDot tone={TONE[conductor?.status ?? ''] || 'muted'} />
-          <span className="font-medium">{session.name}</span>
-          {session.conductor_missing ? <Badge variant="destructive">no conductor</Badge> : null}
-          {conductor ? (
-            <span className="text-(--ui-text-tertiary)">
-              {conductor.profile || ''} · {conductor.status}
-            </span>
-          ) : null}
-        </div>
-        <div className="flex items-center gap-1">
-          {/* history is a read, so it stays on while CAO is down; the backend reads the inbox again
-              when its cache is older than 15 s, and then the drawer shows that read error */}
-          <Button variant="ghost" size="xs" aria-expanded={hist} onClick={() => setHist(h => !h)}>
-            {`History${session.history_count == null ? '' : ` (${session.history_count})`}`}
-          </Button>
-          <Button
-            variant="destructiveOutline"
-            size="xs"
-            disabled={busy || Boolean(disabledReason)}
-            title={disabledReason || undefined}
-            onClick={stop}
-          >
-            Stop…
-          </Button>
-        </div>
+      <div className="cs-head">
+        <button type="button" className="cs-ttl" aria-expanded={expanded} aria-controls={`${id}-det`} onClick={() => setExpanded(e => !e)}>
+          <span className="cs-nm">{s.name}</span>
+        </button>
+        <Badge variant={badgeVariant(s)} className="cs-tag" data-testid="tier-tag">
+          {tagText(s, now)}
+        </Badge>
       </div>
-      {(session.helpers || []).length ? (
-        <div className="flex flex-wrap gap-1">
-          {session.helpers.slice(0, MAX_CHIPS).map(h => (
-            <Badge
-              key={h.id}
-              variant={h.orphan ? 'destructive' : h.status === 'waiting_user_answer' ? 'warn' : 'muted'}
-            >
-              {h.orphan ? 'orphan ' : ''}{helperName(h.label, h.id)} {h.status}
-            </Badge>
+      {s.conductor_missing ? (
+        <div className="cs-cond">
+          <span className="cs-prof">no conductor</span>
+          <small className="cs-muted">it was deleted; every terminal here is a helper of it</small>
+        </div>
+      ) : (
+        <div className="cs-cond">
+          <Dot status={c.status} />
+          <span className="cs-prof">conductor{c.profile ? ` (${c.profile})` : ''}</span>
+          <small className="cs-muted">{statusText(c, now)}</small>
+        </div>
+      )}
+      {chipped.length > 0 ? (
+        <ul className="cs-chips" aria-label={`helpers of ${s.name}`}>
+          {shown.map(h => (
+            <Chip key={h.id} t={h} />
           ))}
-          {session.helpers.length > MAX_CHIPS ? (
-            <Badge
-              key="more"
-              variant="muted"
-              title={session.helpers.slice(MAX_CHIPS).map(h => `${h.orphan ? 'orphan ' : ''}${helperName(h.label, h.id)} ${h.status}`).join(', ')}
-            >
-              +{session.helpers.length - MAX_CHIPS} more
-            </Badge>
+          {more > 0 ? (
+            <li>
+              <button type="button" className="cs-chip" onClick={() => setExpanded(true)} aria-label={`${more} more helpers, show details`}>
+                +{more}
+              </button>
+            </li>
           ) : null}
-        </div>
+        </ul>
       ) : null}
-      {conductor && !session.conductor_missing ? (
-        <div className="flex gap-2">
-          <Input
-            value={text}
-            placeholder="Ask the conductor"
-            onChange={(e: React.ChangeEvent<HTMLInputElement>) => setText(e.target.value)}
-          />
-          <Button
-            size="sm"
-            disabled={busy || !text.trim() || Boolean(disabledReason)}
-            title={disabledReason || undefined}
-            onClick={ask}
-          >
-            Ask
-          </Button>
-        </div>
-      ) : null}
-      {hist ? <HistoryDrawer session={session.name} /> : null}
-      {waiting.map(t => (
-        <AnswerBox key={t.id} terminal={t} onNotice={onNotice} />
+      {orphans.map(o => (
+        <p key={o.id} className="cs-note cs-note-orphan">
+          {helperName(o.label, o.id)}: caller no longer exists
+        </p>
       ))}
-      {plan ? (
-        <StopDialog session={session} plan={plan} onClose={() => setPlan(null)} onNotice={onNotice} />
+      {s.conductor_missing ? (
+        <p className="cs-note cs-note-orphan" id={offNote}>
+          Ask is off: with no conductor there is nobody to ask. You can still answer a waiting helper or stop the session.
+        </p>
       ) : null}
-    </div>
+      {(s.asks || []).map(a => (a.status === 'waiting_user_answer' ? <AnswerBox key={a.terminal_id} ask={a} /> : <ErrorNeed key={a.terminal_id} ask={a} />))}
+      {s.in_flight ? <div className="cs-hof">conductor working, waiting on helper {s.in_flight.label}</div> : null}
+      {expanded ? (
+        <div className="cs-det" id={`${id}-det`}>
+          <table>
+            <caption className="cs-sr">Terminals of {s.name}</caption>
+            <thead>
+              <tr>
+                <th scope="col">terminal</th>
+                <th scope="col">status</th>
+                <th scope="col">last_active</th>
+                <th scope="col">caller_id</th>
+              </tr>
+            </thead>
+            <tbody>
+              {all.map(t => (
+                <tr key={t.id}>
+                  <td>{t.id}</td>
+                  <td>{t.status}</td>
+                  <td title={t.last_active}>{t.last_active ? `${ageWords(t.last_active, now)} ago` : 'age unknown'}</td>
+                  <td>{t.role === 'conductor' ? 'none' : t.role === 'peer' ? 'none (peer)' : t.orphan ? `${t.caller_id} (gone)` : t.caller_id}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p>
+            Status is read off the screen, so treat it as a hint. last_active is the better clock. Poll class: {s.poll_class}
+            {POLL_NOTE[s.poll_class]}.
+          </p>
+        </div>
+      ) : null}
+      <div className="cs-acts">
+        <Button
+          variant="outline"
+          size="sm"
+          aria-expanded={ask}
+          onClick={() => setAsk(a => !a)}
+          disabled={!!askReason}
+          title={askReason ?? undefined}
+          aria-describedby={askReason ? askDescribed : undefined}
+        >
+          Ask
+        </Button>
+        {/* history is a read, so it stays on while CAO is down; the backend reads the inbox again
+            when its cache is older than 15 s, and then the drawer shows that read error */}
+        <Button variant="outline" size="sm" aria-expanded={hist} onClick={() => setHist(h => !h)}>
+          {`History${s.history_count == null ? '' : ` (${s.history_count})`}`}
+        </Button>
+        <Button
+          variant="destructiveOutline"
+          size="sm"
+          aria-haspopup="dialog"
+          onClick={() => onStop(s.name)}
+          disabled={!!disabledReason}
+          title={disabledReason ?? undefined}
+          aria-describedby={reasonId}
+        >
+          Stop...
+        </Button>
+      </div>
+      {ask && !askOff ? <AskForm session={s} onClose={() => setAsk(false)} /> : null}
+      {hist ? <HistoryDrawer session={s.name} /> : null}
+    </article>
   )
 }
