@@ -141,6 +141,8 @@ class FakeCao:
         ]
         self.screen_outputs: Dict[str, str] = {}
         self.screen_mode = True
+        # more /health fields, e.g. {"provider_init_timeout": 60} as a current CAO reports it
+        self.health_extra: Dict[str, Any] = {}
         self.lock = threading.RLock()
         self.next_message_id = 1000
         for row in load(base / "sessions.json"):
@@ -249,7 +251,8 @@ class FakeCao:
         seg = [s for s in path.split("/") if s]
         if method == "GET":
             if seg == ["health"]:
-                return 200, {"status": "ok", "version": "2.5.4", "terminal_backend": "tmux"}
+                health = {"status": "ok", "version": "2.5.4", "terminal_backend": "tmux"}
+                return 200, {**health, **self.health_extra}
             if seg == ["sessions"]:
                 return 200, [self.sessions[n]["row"] for n in self.order]
             if len(seg) == 2 and seg[0] == "sessions":

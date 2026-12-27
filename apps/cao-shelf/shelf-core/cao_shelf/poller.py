@@ -72,6 +72,7 @@ class _State:
     partial: Optional[ShelfError] = None
     version: Optional[str] = None
     backend: Optional[str] = None
+    init_timeout: Optional[int] = None  # CAO's provider_init_timeout from /health, when it says
     health_at: float = -1e18
     listed: List[str] = field(default_factory=list)
     hidden: int = 0
@@ -87,6 +88,16 @@ def _slim(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         }
         for r in rows
     ]
+
+
+MAX_INIT_TIMEOUT = 86400  # a provider_init_timeout above a day is not believed
+
+
+def _init_timeout(raw: Any) -> Optional[int]:
+    """``provider_init_timeout`` from CAO's /health: a whole number of seconds, 1 to a day."""
+    if isinstance(raw, bool) or not isinstance(raw, int) or not 1 <= raw <= MAX_INIT_TIMEOUT:
+        return None
+    return raw
 
 
 class Poller:
@@ -159,6 +170,12 @@ class Poller:
         """The (version, backend) from the latest health read, or (None, None)."""
         with self._lock:
             return (self._st.version, self._st.backend)
+
+    def provider_init_timeout(self) -> Optional[int]:
+        """CAO's ``provider_init_timeout`` (seconds) from the latest health read, or None when no
+        health read has said it (none yet, or a CAO that does not report it)."""
+        with self._lock:
+            return self._st.init_timeout
 
     # ------------------------------------------------------------------ activity
     def active(self) -> bool:
@@ -249,6 +266,7 @@ class Poller:
                 st.version = info.get("version") if isinstance(info.get("version"), str) else None
                 backend = info.get("terminal_backend")
                 st.backend = backend if isinstance(backend, str) else None
+                st.init_timeout = _init_timeout(info.get("provider_init_timeout"))
                 st.health_at = now
             except ShelfError as err:
                 if err.code in TRANSPORT_CODES:

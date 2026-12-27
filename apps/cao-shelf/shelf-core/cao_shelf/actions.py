@@ -123,10 +123,56 @@ PROFILE_CACHE_SECONDS = 60.0
 START_RESULT_SECONDS = 600.0  # a retry inside this time gets the first launch's answer
 MAX_START_RESULTS = 100
 ASK_DELIVERY_ROWS = 20
-START_READ_TIMEOUT = 30.0
 MAX_ENCODED_QUERY = 12000
 WORKING_STATUSES = ("processing", "waiting_user_answer")
 
+# How long the Shelf waits for CAO to answer a Start. The terms are CAO's own bound for a
+# successful ``POST /sessions`` (src/cli_agent_orchestrator/utils/init_allowance.py, which CAO's
+# clients use to size the same wait); T is CAO's ``provider_init_timeout``.
+DEFAULT_PROVIDER_INIT_TIMEOUT = 60  # CAO's default (services/settings_service.py)
+_INIT_PHASES = 4  # init_allowance._INIT_PHASES: Kiro v3 waits up to 4T + about 35 s
+_ANTIGRAVITY_SHELL_WAIT = 10  # providers/antigravity_cli.py SHELL_WAIT_TIMEOUT_S
+_ANTIGRAVITY_READY_FLOOR = 180  # providers/antigravity_cli.py READY_TIMEOUT_FLOOR_S
+_KIMI_READY_FLOOR = 120  # providers/kimi_cli.py READY_TIMEOUT_FLOOR_S
+_CAO_CONFIRM_ALLOWANCE = 60  # init_allowance._DELIVERY_CONFIRM_ALLOWANCE
+START_SETUP_MARGIN = 15  # this app's own: Kiro's capability probe (5 s), terminal setup
+
+
+def start_timeout_seconds(provider_init_timeout: Optional[int]) -> int:
+    """Seconds the Shelf waits for CAO to answer ``POST /sessions``.
+
+    It must outlast CAO's own start limit, or the Shelf reports a timeout while CAO is still
+    starting the session. A provider's start is not one wait of T (``provider_init_timeout``):
+
+    * Kiro v3 (``kiro_cli.initialize``): the shell wait, the ``/mcp`` reopen loop, the prompt wait
+      and the final wait, each up to T, plus about 35 s of fixed waits and pane reads: 4T + 35 s.
+      Claude Code (shell, startup prompts, readiness) and Codex are up to 3T.
+    * Antigravity: a 10 s shell wait, then a dialog phase and a readiness phase each capped at
+      ``max(180, T)`` (``READY_TIMEOUT_FLOOR_S``): 370 s at T = 60. Qwen Code has the same shape
+      (``SHELL_WAIT_TIMEOUT_S`` 10, ``READY_TIMEOUT_S`` 180).
+    * Kimi: a shell wait of T, then two phases each capped at ``max(120, T)``: 300 s at T = 60.
+    * Copilot (a shell wait of up to 2T, a 10 s trust wait, a 60 s readiness loop), Hermes and
+      OpenCode (T + 120 s), and Cursor, Grok, OMP and Vibe (at most 2T) are inside these bounds.
+
+    So the bound is ``max(4T, 10 + 2 max(180, T), T + 2 max(120, T))``, plus CAO's 60 s for
+    confirming a first message, plus ``START_SETUP_MARGIN`` for what comes before the provider
+    starts (Kiro's 5 s capability probe, the terminal itself). That is 445 s at CAO's default T of
+    60 s. When /health does not report T (an older CAO), the default is used. A profile with its
+    own larger ``provider_init_timeout`` can still outlast this: the Shelf does not read profiles.
+    """
+    t = provider_init_timeout if provider_init_timeout else DEFAULT_PROVIDER_INIT_TIMEOUT
+    bound = max(
+        _INIT_PHASES * t,
+        _ANTIGRAVITY_SHELL_WAIT + 2 * max(_ANTIGRAVITY_READY_FLOOR, t),
+        t + 2 * max(_KIMI_READY_FLOOR, t),
+    )
+    return bound + _CAO_CONFIRM_ALLOWANCE + START_SETUP_MARGIN
+
+
+_STILL_STARTING_MESSAGE = (
+    "CAO is still starting the session. It appears on the shelf if it starts; check the shelf "
+    "before you start it again."
+)
 
 _GENERIC_START_MESSAGE = (
     "CAO refused to start the session. Check that the name is not already used, the "
@@ -180,10 +226,69 @@ _RE_KIRO_PROBE_UNUSABLE = re.compile(
 )
 
 
-def _classify_start_error(cao_body: bytes, request_provider: Optional[str]) -> Tuple[str, str]:
+# A provider's start that ran out of time. Each is a ``TimeoutError`` raised by the provider's
+# ``initialize``; ``POST /sessions`` gives it as the detail, prefixed by "Failed to create
+# session: " when it answers 500 (api/main.py ``create_session``).
+_INIT_FAILED_PREFIX = r"^(?:Failed to create session: )?"
+_AFTER = r" timed out after [0-9]+(?:\.[0-9]+)?(?:s| seconds)"
+# providers/kiro_cli.py:825; the profile is formatted with ``!r``
+_RE_KIRO_PROMPT_TIMEOUT = re.compile(
+    _INIT_FAILED_PREFIX + r"Kiro CLI initialization timed out waiting for the agent prompt "
+    r"\(engine=[A-Za-z0-9_-]+, profile=(['\"]).+\1\)$"
+)
+# CAO's name for the CLI in each raise site -> the provider, and whether its readiness wait follows
+# provider_init_timeout (True) or is a fixed number of seconds in the provider (False).
+_INIT_TIMEOUT_NAMES: Dict[str, Tuple[str, bool]] = {
+    "Claude Code": ("claude_code", True),  # claude_code.py:1989
+    "Codex": ("codex", True),  # codex.py:2735
+    "Copilot": ("copilot_cli", False),  # copilot_cli.py:473, a 60 s loop
+    "Cursor CLI": ("cursor_cli", True),  # cursor_cli.py:621 (it says 30 s; it waits T)
+    "Grok CLI": ("grok_cli", True),  # grok_cli.py:755
+    "Hermes": ("hermes", False),  # hermes.py:212, 120 s
+    "Kimi CLI": ("kimi_cli", True),  # kimi_cli.py:2321, max(120, T)
+    "Antigravity CLI": ("antigravity_cli", True),  # antigravity_cli.py:830, max(180, T)
+    "Qwen Code": ("qwen_cli", True),  # qwen_cli.py:452, max(180, T)
+    "OMP": ("omp", True),  # omp.py:188
+    "Vibe": ("vibe", True),  # vibe_cli.py:292
+    "OpenCode CLI": ("opencode_cli", False),  # opencode_cli.py:361, 120 s
+    "mock_cli": ("mock_cli", False),  # mock_cli.py:96, 15 s
+}
+_RE_INIT_TIMEOUT = re.compile(
+    _INIT_FAILED_PREFIX
+    + "(?P<cli>"
+    + "|".join(re.escape(n) for n in _INIT_TIMEOUT_NAMES)
+    + ") initialization"
+    + _AFTER
+    # OpenCode goes on with ". Launch shell baseline ...", ". Pane tail: ..." (pane text)
+    + r"(?:$|\. )"
+)
+# Before the CLI is launched: kiro_cli.py:757, copilot_cli.py:448, vibe_cli.py:280, claude_code.py,
+# codex.py, cursor_cli.py, grok_cli.py, hermes.py, kimi_cli.py, omp.py, opencode_cli.py (all "{T}s"
+# or "{T:g}s"), antigravity_cli.py:793, qwen_cli.py:415 ("10 seconds")
+_RE_SHELL_TIMEOUT = re.compile(_INIT_FAILED_PREFIX + "Shell initialization" + _AFTER + "$")
+
+
+def _not_ready_message(provider: str, follows_limit: bool, init_timeout: Optional[int]) -> str:
+    if not follows_limit:
+        return (
+            f"The {provider} CLI started but did not become ready within its own start limit, "
+            "which CAO's provider_init_timeout does not change. Check that the CLI works, or "
+            "choose another provider."
+        )
+    now = f" (now {init_timeout} s)" if init_timeout else ""
+    return (
+        f"The {provider} CLI started but did not become ready within CAO's start limit. "
+        f"Raise CAO's provider_init_timeout{now}, or choose another provider."
+    )
+
+
+def _classify_start_error(
+    cao_body: bytes, request_provider: Optional[str], init_timeout: Optional[int] = None
+) -> Tuple[str, str]:
     """Classify a CAO start error and return ``(reason, fixed_message)``.
 
-    Matches anchored regexes from CAO's raise sites, never bare substrings.
+    Matches anchored regexes from CAO's raise sites, never bare substrings. ``init_timeout`` is
+    CAO's ``provider_init_timeout`` when /health said it; only that number enters a message.
     """
     cao_detail = extract_cao_detail(cao_body)
     if not isinstance(cao_detail, str) or not cao_detail:
@@ -234,6 +339,21 @@ def _classify_start_error(cao_body: bytes, request_provider: Optional[str]) -> T
             "the profile's provider or kiro_cli.",
         )
 
+    if _RE_KIRO_PROMPT_TIMEOUT.search(cao_detail):
+        return "provider_not_ready", _not_ready_message("kiro_cli", True, init_timeout)
+
+    found = _RE_INIT_TIMEOUT.search(cao_detail)
+    if found:
+        provider, follows_limit = _INIT_TIMEOUT_NAMES[found.group("cli")]
+        return "provider_not_ready", _not_ready_message(provider, follows_limit, init_timeout)
+
+    if _RE_SHELL_TIMEOUT.search(cao_detail):
+        return (
+            "provider_not_ready",
+            "The terminal's shell did not become ready, so CAO did not start the CLI. Check "
+            "that a new terminal opens a working shell, then start again.",
+        )
+
     return "unknown", _GENERIC_START_MESSAGE
 
 
@@ -279,6 +399,7 @@ class CaoWriter(CaoClient):
         initial_message: Optional[str],
         idempotency_key: str,
         model: Optional[str] = None,
+        read_timeout: float = float(start_timeout_seconds(None)),
     ) -> Dict[str, Any]:
         for text in (agent_profile, working_directory, initial_message or ""):
             self._fits(text)
@@ -293,7 +414,7 @@ class CaoWriter(CaoClient):
             "model": model,
         }
         body = {"initial_message": initial_message} if initial_message else None
-        data = self._request("POST", "/sessions", query, body=body, read_timeout=START_READ_TIMEOUT)
+        data = self._request("POST", "/sessions", query, body=body, read_timeout=read_timeout)
         if not isinstance(data, dict) or not isinstance(data.get("id"), str):
             raise ShelfError("cao_incompatible", "CAO did not describe the new session")
         return data
@@ -695,7 +816,7 @@ class Actions:
         with self._lock:
             cached = self._profiles
         if cached is not None and now - cached[0] < PROFILE_CACHE_SECONDS:
-            return {"profiles": cached[1]}
+            return {"profiles": cached[1], "start_timeout_seconds": self.start_timeout()}
         out = []
         for row in self._writer().list_profiles():
             desc = row.get("description")
@@ -709,7 +830,12 @@ class Actions:
             )
         with self._lock:
             self._profiles = (now, out)
-        return {"profiles": out}
+        return {"profiles": out, "start_timeout_seconds": self.start_timeout()}
+
+    def start_timeout(self) -> int:
+        """Seconds a Start may take before the Shelf answers ``cao_timeout``, from the
+        ``provider_init_timeout`` of the poller's last health read (``start_timeout_seconds``)."""
+        return start_timeout_seconds(self._poller.provider_init_timeout())
 
     # ---------------------------------------------------------------------------------- start
     def start(self, body: Any) -> Dict[str, Any]:
@@ -747,15 +873,28 @@ class Actions:
                 initial_message=req.get("message") or None,
                 idempotency_key=req["idempotency_key"],
                 model=model,
+                read_timeout=float(self.start_timeout()),
             )
         except ShelfError as err:
+            if err.code == "cao_timeout":
+                # The request reached CAO, which may still be starting the session: this is not a
+                # failure, and a blind retry is not offered. A retry with the same key is still
+                # answered by CAO's idempotency, so it cannot start a second session.
+                raise ShelfError(
+                    "cao_timeout",
+                    _STILL_STARTING_MESSAGE,
+                    detail={"reason": "still_starting"},
+                    retryable=False,
+                ) from None
             if err.code != "cao_error":
                 raise
             # CAO's own text is never copied into a message (it could echo the request); the
             # reason and the HTTP status stay in ``detail`` and the message is a fixed string
             # chosen by this app for each classified cause.
             cao_body = getattr(err, "_cao_body", b"")
-            reason, message = _classify_start_error(cao_body, provider)
+            reason, message = _classify_start_error(
+                cao_body, provider, self._poller.provider_init_timeout()
+            )
             start_detail = dict(err.detail) if isinstance(err.detail, dict) else {}
             start_detail["reason"] = reason
             raise ShelfError("cao_error", message, detail=start_detail) from None
