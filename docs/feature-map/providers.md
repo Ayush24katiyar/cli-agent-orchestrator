@@ -17,7 +17,7 @@ session-store retention facts, which were checked against commits
 subdirectory is kept), the dispatch-status, `mode=full` and `mode=last` facts,
 which were checked against commit `c3e0a7ece847e46e948aa577f8c950b0cfa96b61`, and the
 `mode=screen` facts, which were checked against the change that added them (pull
-request #2047).
+request #2048).
 
 ## What exists
 
