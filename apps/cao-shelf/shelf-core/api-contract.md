@@ -145,10 +145,15 @@ test suites in one change.
   `suggested` is non-empty only when the tail matches one of the recognised prompt shapes listed in
   `cao_shelf/prompts.py` **and** the terminal's `provider` is one the shape was recorded on: today
   the `mock_cli` `APPROVAL_REQUIRED: ... ` line (`y`/`n`) for provider `mock_cli`, and Claude Code
-  numbered menus (the contiguous block of `N. label` options above the `↑/↓ to navigate · enter to
-  select · esc to cancel` footer, excluding trailing free-text options like "Type something else")
-  for provider `claude_code`, **only from screen text** (never from the `mode=full` fallback, where
-  letters can be missing). Any other provider, or any other text, gives `[]` and the user types an
+  numbered menus for provider `claude_code`, **only from screen text** (never from the `mode=full`
+  fallback, where letters can be missing). A menu is recognised only when the
+  `↑/↓ to navigate · enter to select · esc to cancel` footer is the last non-blank line of the
+  screen (a footer higher up can be agent text above a different dialog). Its options are the
+  `N. label` lines in one number column directly above the footer, numbered 1, 2, 3, ...; lines
+  indented deeper than that column are descriptions. The recorded free-text rows that open a text
+  box or a chat instead of answering (`Chat about this`, then `Type something else` or
+  `Type something.`) are left out once each, by their full label; the typed answer covers them.
+  A menu with more than 4 options left gives `[]`, never a cut list. Any other provider, or any other text, gives `[]` and the user types an
   answer; shapes of real providers are added only from recordings. `tail` lines have bidi controls
   (U+202A to U+202E, U+2066 to U+2069), zero-width and other format characters (Unicode category Cf)
   and C1 controls (U+0080 to U+009F) removed, like inbox row text.

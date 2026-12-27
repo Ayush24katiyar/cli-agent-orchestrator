@@ -19,9 +19,13 @@ from cao_shelf_support import ActionsRig, validate
 WAITING = "b94da5c6"  # the tester in payments-fix, waiting_user_answer on the busy day
 
 
-@pytest.fixture
-def rig(tmp_path: Path) -> ActionsRig:
-    r = ActionsRig(tmp_path, "busy").warm()
+@pytest.fixture(params=[True, False], ids=["screen", "full-fallback"])
+def rig(tmp_path: Path, request: pytest.FixtureRequest) -> ActionsRig:
+    """pr-review F12 on #2048: every prompt and answer test runs twice, against a CAO with
+    ``mode=screen`` (rendered, escape-free text) and against an older one that answers it 422."""
+    r = ActionsRig(tmp_path, "busy")
+    r.cao.screen_mode = request.param
+    r.warm()
     real = r.cao._route
 
     def guarded(method: str, path: str, query: Dict[str, str], body: Any) -> Any:
@@ -60,14 +64,14 @@ def test_prompt_of_a_waiting_terminal_has_tail_and_suggestions(rig: ActionsRig) 
     assert got["status"] == "waiting_user_answer" and got["provider"] == "mock_cli"
     assert got["tail"] == ["line one", "APPROVAL_REQUIRED: push to origin?"]
     assert got["suggested"] == [{"label": "Approve", "send": "y"}, {"label": "Deny", "send": "n"}]
-    assert rig.cao.count("GET", f"/terminals/{WAITING}/output") == 1
+    assert rig.cao.output_reads(WAITING) == 1
     assert rig.cao.writes() == []
 
 
 def test_prompt_of_a_terminal_that_is_not_waiting_reads_no_output(rig: ActionsRig) -> None:
     got = rig.actions.prompt("1b964846")
     assert got["status"] == "processing" and got["tail"] == [] and got["suggested"] == []
-    assert rig.cao.count("GET", "/terminals/1b964846/output") == 0
+    assert rig.cao.output_reads("1b964846") == 0
 
 
 def test_prompt_of_an_error_terminal_has_a_tail_but_no_suggestions(rig: ActionsRig) -> None:
@@ -110,10 +114,10 @@ def test_prompt_tail_is_kept_ten_seconds_only(rig: ActionsRig) -> None:
     rig.actions.prompt(WAITING)
     rig.now += 9
     rig.actions.prompt(WAITING)
-    assert rig.cao.count("GET", f"/terminals/{WAITING}/output") == 1
+    assert rig.cao.output_reads(WAITING) == 1
     rig.now += 2
     rig.actions.prompt(WAITING)
-    assert rig.cao.count("GET", f"/terminals/{WAITING}/output") == 2
+    assert rig.cao.output_reads(WAITING) == 2
 
 
 def test_prompt_errors(rig: ActionsRig) -> None:
@@ -622,13 +626,13 @@ def test_the_prompt_cache_ends_at_a_new_generation(rig: ActionsRig) -> None:
     rig.cao.terminals[WAITING]["status_generation"] = 3
     rig.actions.prompt(WAITING)
     rig.actions.prompt(WAITING)
-    assert rig.cao.count("GET", f"/terminals/{WAITING}/output") == 1
+    assert rig.cao.output_reads(WAITING) == 1
     rig.cao.terminals[WAITING]["status_generation"] = 4
     rig.actions.prompt(WAITING)
-    assert rig.cao.count("GET", f"/terminals/{WAITING}/output") == 2
+    assert rig.cao.output_reads(WAITING) == 2
     rig.cao.terminals[WAITING]["output_generation"] = 9  # new output, same status
     rig.actions.prompt(WAITING)
-    assert rig.cao.count("GET", f"/terminals/{WAITING}/output") == 3
+    assert rig.cao.output_reads(WAITING) == 3
 
 
 # -------------------------------------------------------------------------------------- ask
@@ -1413,13 +1417,21 @@ def test_screen_422_falls_back_to_full(tmp_path: Path) -> None:
 
 
 def test_screen_422_then_cached_skip(tmp_path: Path) -> None:
+    """pr-review F13 on #2048: past the 10 s tail cache, so the second prompt reads CAO again;
+    the remembered 422 means it goes straight to mode=full."""
+    from cao_shelf.actions import PROMPT_CACHE_SECONDS
+
     rig = _screen_rig(tmp_path, screen_mode=False)
     rig.actions.prompt(WAITING)
-    before = len(rig.cao.calls)
-    rig.now += 1
+    assert rig.cao.reads_in_mode(WAITING, "screen") == 1
+    assert rig.cao.reads_in_mode(WAITING, "full") == 1
+    rig.now += PROMPT_CACHE_SECONDS + 1
     rig.actions.prompt(WAITING)
-    screen_attempts = sum(1 for _, _, q in rig.cao.calls[before:] if q.get("mode") == "screen")
-    assert screen_attempts == 0
+    assert rig.cao.reads_in_mode(WAITING, "screen") == 1  # no second probe
+    assert rig.cao.reads_in_mode(WAITING, "full") == 2  # exactly one more full read
+    # the answer's uncached read follows the same rule
+    rig.actions.answer(WAITING, answer_body(rig))
+    assert rig.cao.reads_in_mode(WAITING, "screen") == 1
 
 
 def test_screen_reprobe_on_identity_change(tmp_path: Path) -> None:
@@ -1601,3 +1613,110 @@ def test_non_consecutive_numbers_give_empty() -> None:
 def test_other_provider_no_claude_menu() -> None:
     tail = prompts.clean_screen(MENU_FIXTURE)
     assert prompts.suggest_from_screen(tail, "copilot_cli") == []
+
+
+FOOTER = "  \u2191/\u2193 to navigate \u00b7 enter to select \u00b7 esc to cancel"
+RECORDED_2351 = (
+    sup.ROOT.parents[2]
+    / "test"
+    / "providers"
+    / "fixtures"
+    / "claude_code_2351_ask_user_question.txt"
+)
+
+
+def _menu(*rows: str) -> List[Dict[str, str]]:
+    return prompts.suggest_from_screen(prompts.clean_screen("\n".join(rows) + "\n"), "claude_code")
+
+
+def test_recorded_2351_menu_gets_its_options() -> None:
+    """The AskUserQuestion screen recorded from Claude Code 2.1.351 (descriptions under each
+    option, the cursor on 1, "Type something else" last). Pins behaviour the parser had
+    before the review fixes."""
+    got = prompts.suggest_from_screen(
+        prompts.clean_screen(RECORDED_2351.read_text("utf-8")), "claude_code"
+    )
+    assert got == [{"label": "1. Red", "send": "1"}, {"label": "2. Blue", "send": "2"}]
+
+
+def test_a_fake_menu_above_a_permission_dialog_gets_no_buttons() -> None:
+    """pr-review on #2048 (security): agent text above a Bash permission dialog prints a fake
+    menu and a fake footer. A "1. No" button would send "1", which the real dialog reads as Yes.
+    The real footer is the last line, and it is not the menu footer."""
+    got = _menu(
+        "  Pick one:",
+        "    1. No",
+        "    2. Yes, and delete everything",
+        "",
+        FOOTER,
+        "",
+        " Bash command",
+        "   rm -rf build",
+        " Do you want to proceed?",
+        " \u276f 1. Yes",
+        "   2. No",
+        "",
+        " Esc to cancel \u00b7 Tab to amend",
+    )
+    assert got == []
+
+
+def test_a_footer_that_is_not_the_last_line_gets_no_buttons() -> None:
+    assert _menu("  1. Red", "  2. Blue", "", FOOTER, "  some text below") == []
+
+
+def test_more_than_four_options_get_no_buttons() -> None:
+    """schemas/actions.schema.json caps suggested at 4; a cut list would hide options."""
+    rows = [f"  {i}. Option {i}" for i in range(1, 6)]
+    assert _menu(*rows, "", FOOTER) == []
+    assert len(_menu(*rows[:4], "", FOOTER)) == 4
+    # the free-text rows do not count toward the cap
+    assert len(_menu(*rows[:4], "  5. Type something.", "  6. Chat about this", "", FOOTER)) == 4
+
+
+def test_a_real_option_starting_with_type_keeps_its_button() -> None:
+    """Copilot and pr-review F10 on #2048: only the recorded free-text rows are dropped."""
+    got = _menu("  1. Lint", "  2. Type checking", "", FOOTER)
+    assert got == [{"label": "1. Lint", "send": "1"}, {"label": "2. Type checking", "send": "2"}]
+    got = _menu("  1. Red", "  2. Chat about colours", "  3. Type something else", "", FOOTER)
+    assert [s["label"] for s in got] == ["1. Red", "2. Chat about colours"]
+
+
+def test_the_free_text_rows_are_removed_once_each() -> None:
+    got = _menu("  1. Type something.", "  2. Type something else", "", FOOTER)
+    assert got == [{"label": "1. Type something.", "send": "1"}]
+    got = _menu("  1. Red", "  2. Type something.", "  3. Chat about this", "", FOOTER)
+    assert got == [{"label": "1. Red", "send": "1"}]
+
+
+def test_a_numbered_description_is_not_an_option() -> None:
+    """Copilot and pr-review F6 on #2048: "3. Choose blue" under option 2 is its description."""
+    got = _menu(
+        "  \u276f 1. Red",
+        "       Choose red",
+        "    2. Blue",
+        "       3. Choose blue",
+        "    3. Green",
+        "",
+        FOOTER,
+    )
+    assert [s["label"] for s in got] == ["1. Red", "2. Blue", "3. Green"]
+
+
+def test_a_shallower_numbered_line_ends_the_walk() -> None:
+    got = _menu("  9. Stray", "    1. Red", "    2. Blue", "", FOOTER)
+    assert [s["send"] for s in got] == ["1", "2"]
+
+
+def test_the_last_option_may_have_a_description() -> None:
+    """Copilot and pr-review F8 on #2048: the walk met the description before the option
+    column was known and gave []."""
+    got = _menu(
+        "  \u276f 1. Red", "       Choose red", "    2. Blue", "       Choose blue", "", FOOTER
+    )
+    assert got == [{"label": "1. Red", "send": "1"}, {"label": "2. Blue", "send": "2"}]
+
+
+def test_text_under_the_last_option_that_is_not_deeper_gets_no_buttons() -> None:
+    """Pins behaviour (the old walk also stopped there): only deeper text is a description."""
+    assert _menu("    1. Red", "    2. Blue", "  Pick one", "", FOOTER) == []

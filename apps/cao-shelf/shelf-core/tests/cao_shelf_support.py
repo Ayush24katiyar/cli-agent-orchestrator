@@ -14,9 +14,11 @@ import hashlib
 import http.server
 import io
 import json
+import re
 import socket
 import sys
 import threading
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -94,6 +96,25 @@ def fixture_view(day: str) -> Tuple[Dict[str, list], Dict[str, Optional[str]]]:
         for term in data["terminals"][1:]:
             callers[term["id"]] = load(base / f"terminal.{term['id']}.json").get("caller_id")
     return view, callers
+
+
+# CSI, OSC (ended by BEL or ST) and the two-byte escapes: what a terminal interprets, not draws
+_SCREEN_ESCAPES = re.compile(
+    r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_])"
+)
+
+
+def render_screen(raw: str) -> str:
+    """What CAO's ``mode=screen`` gives for a raw stream, as far as a fake can tell: escape
+    sequences are interpreted (dropped), a carriage return starts the row again, other control
+    characters are not drawn, and trailing blank rows are dropped (``get_output``)."""
+    rows = []
+    for row in _SCREEN_ESCAPES.sub("", raw.replace("\r\n", "\n")).split("\n"):
+        row = row.rsplit("\r", 1)[-1]
+        rows.append("".join(c for c in row if c == "\t" or unicodedata.category(c) != "Cc"))
+    while rows and not rows[-1].strip():
+        rows.pop()
+    return "\n".join(rows)
 
 
 class FakeCao:
@@ -188,6 +209,24 @@ class FakeCao:
     def count(self, method: str, prefix: str) -> int:
         return sum(1 for m, p, _ in self.calls if m == method and p.startswith(prefix))
 
+    def output_reads(self, tid: str) -> int:
+        """Output reads of ``tid`` that returned text: not a ``mode=screen`` probe this fake
+        refused with 422 (``screen_mode`` False)."""
+        path = f"/terminals/{tid}/output"
+        return sum(
+            1
+            for m, p, q in self.calls
+            if m == "GET" and p == path and (self.screen_mode or q.get("mode") != "screen")
+        )
+
+    def reads_in_mode(self, tid: str, mode: str) -> int:
+        path = f"/terminals/{tid}/output"
+        return sum(
+            1
+            for m, p, q in self.calls
+            if m == "GET" and p == path and q.get("mode", "full") == mode
+        )
+
     # -- the CAO routes -------------------------------------------------------------------------
     def handle(self, method: str, target: str, body: Optional[bytes] = None) -> Tuple[int, Any]:
         parts = urllib.parse.urlsplit(target)
@@ -235,10 +274,14 @@ class FakeCao:
                                 }
                             ]
                         }
-                    text = self.screen_outputs.get(
-                        seg[1],
-                        self.outputs.get(seg[1], "line one\nAPPROVAL_REQUIRED: push to origin?\n"),
-                    )
+                    if seg[1] in self.screen_outputs:
+                        text = self.screen_outputs[seg[1]]
+                    else:
+                        text = render_screen(
+                            self.outputs.get(
+                                seg[1], "line one\nAPPROVAL_REQUIRED: push to origin?\n"
+                            )
+                        )
                     return 200, {"output": text, "mode": "screen"}
                 text = self.outputs.get(seg[1], "line one\nAPPROVAL_REQUIRED: push to origin?\n")
                 return 200, {"output": text, "mode": mode}
