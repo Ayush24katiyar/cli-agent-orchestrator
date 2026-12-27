@@ -34,7 +34,7 @@ test suites in one change.
 | `GET /api/terminals/{id}/prompt` | What a waiting terminal is asking: last lines of output plus suggested answers. This is the only place the question text exists; the shelf has no `question` field. For `claude_code` terminals, suggested answers include numbered menu options parsed from the rendered screen. | `actions.schema.json#/$defs/PromptResponse` | `GET /terminals/{id}` then `GET /terminals/{id}/output?mode=screen` (falls back to `mode=full` on HTTP 422 from older CAO servers; the fallback is cached until the CAO version/backend changes or `HEALTH_INTERVAL` elapses; tail kept in memory 10 s, never logged) |
 | `POST /api/sessions/{name}/ask` | Send a message to the conductor. `409 conflict_changed` when the conductor id changed, or when the session has no conductor (`conductor_missing`). The answer's `delivery` is what CAO did with it: `delivered`, `pending` (queued until the conductor is idle), `failed`, or `unknown` when the row could not be read back. | `AskResponse` | `GET /sessions/cao-<name>` (re-check conductor id; the first terminal's `caller_id` is read when not cached), `POST /terminals/{c}/inbox/messages?sender_id=cao-shelf&message=...`, then `GET /terminals/{c}/inbox/messages?limit=20&order=desc` to read the row's status |
 | `POST /api/terminals/{id}/answer` | Answer a waiting helper. | `AnswerResponse` | `GET /terminals/{id}` (must be `waiting_user_answer` now), `GET /terminals/{id}/output` (uncached, to check `prompt_token`; same screen/full mode rule as the prompt read), `POST /terminals/{id}/input?message=...` |
-| `GET /api/profiles` | Profiles for the Start dialog. | `actions.schema.json#/$defs/Profiles` (`provider` is null when CAO states none) | `GET /agents/profiles` (cached 60 s) |
+| `GET /api/profiles` | Profiles for the Start dialog, and `start_timeout_seconds`: how long a Start may take (see [Start wait](#start-wait)). | `actions.schema.json#/$defs/Profiles` (`provider` is null when CAO states none) | `GET /agents/profiles` (cached 60 s); `start_timeout_seconds` is not cached |
 | `POST /api/sessions` | Start a session. The body must carry `idempotency_key` (16 to 64 of `[A-Za-z0-9_-]`), chosen by the page once per Start dialog and sent again on every retry. The backend passes it to CAO and answers a repeat of the same request (same key and fields) within 10 minutes with the first launch result without calling CAO again; a body without a key is `400`. An optional `model` (1 to 128 characters of `[A-Za-z0-9._:/-]`) selects the model for the session. The backend sends it as the `model` query parameter to CAO. Send `null` or leave the field out for no model override; an empty string is refused (`400 invalid_request`). CAO validates the value with the same character set. When the request includes a `model`, the response carries `model_honored` (`true`, `false`, or `null`): whether the provider applied the requested model. When no model was requested, the key is absent. The idempotency memo preserves the value. | `StartResponse` (HTTP 201) | `POST /sessions?agent_profile=..&provider=..&session_name=..&working_directory=..&model=..` with `initial_message` in the JSON body |
 | `POST /api/stop/plan` | Build the list a stop dialog shows. Writes nothing to CAO. | `StopPlan` | `GET /sessions/cao-<name>` per listed session |
 | `POST /api/stop/execute` | Stop exactly the listed sessions. | `StopExecuteResponse` | per session: `GET /sessions/cao-<name>`, then `DELETE /sessions/cao-<name>` |
@@ -204,6 +204,30 @@ test suites in one change.
 8. The audit line `stop session=<name> terminals=<n> outcome=<o>` goes to the backend log: names and
    counts, no text.
 
+### Start wait
+
+CAO answers `POST /sessions` only once the provider's CLI is ready, and some providers wait much
+longer than `provider_init_timeout` (T): a Kiro v3 start can take up to 4T plus about 35 s,
+Antigravity and Qwen Code wait up to 10 + 2 × max(180, T) s, Kimi up to T + 2 × max(120, T) s. The
+backend waits for CAO's own bound for a successful start (`init_allowance` in CAO's
+`utils/init_allowance.py`): `max(4T, 10 + 2 max(180, T), T + 2 max(120, T)) + 60`, plus 15 s for
+what comes before the provider starts (Kiro's capability probe, the terminal). T is the
+`provider_init_timeout` from CAO's `GET /health`, which the poller already reads (at start, after
+an outage and every 5 minutes); a CAO that does not report it counts as its default, 60 s. At
+T = 60 s the wait is **445 s**; at T = 120 s it is 555 s. A profile with its own larger
+`provider_init_timeout` can outlast it: the backend does not read profiles.
+
+`GET /api/profiles` returns this number as `start_timeout_seconds`, so a page whose host cuts
+requests short can wait longer than the backend for a Start (the Hermes page waits that plus 15 s).
+The field is declared under `patternProperties` in the schema, not `properties`, so it is not in
+the generated `shelf-core/ui/types.ts`, an input of the committed Kiro Crew bundle; it is
+validated the same way.
+
+If the wait still runs out, CAO may still be starting the session: the answer is `504
+cao_timeout` with `retryable` false and `detail.reason` `still_starting`. Nothing is remembered for
+that key, so a Start sent again with the same `idempotency_key` reaches CAO, whose idempotency
+decides what it returns.
+
 ## Status codes
 
 | Situation | HTTP | `error.code` |
@@ -219,10 +243,10 @@ test suites in one change.
 | Plan unknown or older than 5 minutes | 409 | `plan_expired` |
 | `cao_url` not loopback http | 400 | `forbidden_host` |
 | CAO refused the connection | 502 | `cao_unreachable` (retryable) |
-| CAO did not answer in time (connect 2 s, read 10 s; 30 s for session start) | 504 | `cao_timeout` (retryable) |
+| CAO did not answer in time (connect 2 s, read 10 s; for session start see [Start wait](#start-wait)) | 504 | `cao_timeout` (retryable, except for a session start: `retryable` false, `detail.reason` `still_starting` and the message "CAO is still starting the session. It appears on the shelf if it starts; check the shelf before you start it again.", because CAO may still be starting it) |
 | CAO answered 401 or 403 | 502 | `cao_auth_required` |
 | CAO answered a shape this app does not understand (missing `terminals`, non-list `/sessions`) | 502 | `cao_incompatible` |
-| Any other CAO 4xx/5xx | 502 | `cao_error`, with `detail.cao_status` set to CAO's HTTP status. CAO's own text is never copied. Starting a session classifies the cause and sets `detail.reason` to one of `name_taken`, `directory_missing`, `profile_missing` (also when Kiro started its fallback agent instead of the profile), `profile_refused` (the profile is a Kiro fallback agent, which CAO never launches), `identity_unconfirmed` (kiro-cli started, but its header did not confirm which agent runs), `provider_invalid`, `provider_failed` (the Kiro capability probe found no usable kiro-cli, so the CLI did not start) or `unknown`, each with a fixed message written by this app. New reasons can be added; a page treats a reason it does not know as `unknown` and shows `message` |
+| Any other CAO 4xx/5xx | 502 | `cao_error`, with `detail.cao_status` set to CAO's HTTP status. CAO's own text is never copied. Starting a session classifies the cause and sets `detail.reason` to one of `name_taken`, `directory_missing`, `profile_missing` (also when Kiro started its fallback agent instead of the profile), `profile_refused` (the profile is a Kiro fallback agent, which CAO never launches), `identity_unconfirmed` (kiro-cli started, but its header did not confirm which agent runs), `provider_invalid`, `provider_failed` (the Kiro capability probe found no usable kiro-cli, so the CLI did not start), `provider_not_ready` (a provider's start ran out of time: the CLI started but did not become ready, or the terminal's shell did not; the message names the provider and, when CAO's own wait follows `provider_init_timeout`, says to raise it, with its value when CAO's `/health` reports it) or `unknown`, each with a fixed message written by this app. New reasons can be added; a page treats a reason it does not know as `unknown` and shows `message` |
 | Too many stop targets, or more than 4 history reads asked at once | 400 | `too_many` |
 | The session already has an active relay | 409 | `relay_exists`, with `detail.relay_id` and `detail.label` |
 | The session has no conductor (relay attach) | 409 | `no_conductor` |

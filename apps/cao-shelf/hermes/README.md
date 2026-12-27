@@ -19,6 +19,10 @@ no badge for a plugin item), the CAO address and version line, a new read of a w
 every 10 seconds, the **Sends at once:** label on suggested answers and the typed answer
 next to them.
 
+The Start request waits as long as the backend does for CAO (`start_timeout_seconds` from
+`/profiles`, 445 s at CAO's default `provider_init_timeout`) plus 15 s, through the host's
+per-request `timeoutMs`; every other request keeps the Hermes default of 30 s.
+
 This version does not have remote control (no chat, no relay routes). It does not read CAO
 output into a chat.
 

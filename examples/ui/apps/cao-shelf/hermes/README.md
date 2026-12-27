@@ -324,6 +324,20 @@ the start succeeds, the dialog closes and the page reads the shelf again. If the
 fails, the dialog shows why; click **Start** again in the same dialog (same request, not a
 second session).
 
+CAO answers a Start only once the CLI is ready, which can take minutes. **Start** reads
+**Starting...** until then. The page waits as long as the backend does (`start_timeout_seconds`
+from `GET /api/plugins/cao-shelf/profiles`, 445 s at CAO's default `provider_init_timeout` of
+60 s) plus 15 s, in place of the Hermes default of 30 s. Only the Start waits longer; every
+other request keeps the Hermes default.
+
+- **CAO is still starting the session. It appears on the shelf if it starts; check the shelf
+  before you start it again.** The backend's wait ran out while CAO was still at work. Watch
+  the shelf for the session before you click **Start** again.
+- **The kiro_cli CLI started but did not become ready within CAO's start limit. Raise CAO's
+  provider_init_timeout (now 60 s), or choose another provider.** CAO gave up on the CLI. The
+  provider is named (here `kiro_cli`, which CAO uses when neither you nor the profile chose
+  one). Set `CAO_PROVIDER_INIT_TIMEOUT` for `cao-server`, or type another **Provider**.
+
 ### Stop a session, or clean up stale ones
 
 A stop removes the session in CAO. You cannot undo it.
@@ -364,6 +378,8 @@ profile, that is `~/.hermes/plugin-data/cao-shelf`:
 | "<name> is no longer waiting" | The terminal left `waiting_user_answer`. Nothing sent. |
 | "<name> asks something new" | The prompt changed. Read the new question and answer again. |
 | "answered moments ago" | Same prompt answered in last 30 s. Wait and try again. |
+| Start says "CAO is still starting the session" | The backend stopped waiting before CAO answered. Watch the shelf for the session; start again only if it does not appear. |
+| Start says the CLI "did not become ready within CAO's start limit" | Raise `provider_init_timeout` (`CAO_PROVIDER_INIT_TIMEOUT`) for `cao-server`, or choose another provider. |
 | "This session changed, reload" | The conductor or terminals changed. Reload. |
 | Session name refused | Names must match `[A-Za-z0-9][A-Za-z0-9_-]{0,58}`. |
 | 401 on every request | Sign in to Hermes. The plugin routes require a session token. |

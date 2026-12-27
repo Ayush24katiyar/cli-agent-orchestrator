@@ -149,6 +149,13 @@ socket use an in-process fake CAO (`tests/cao_shelf_support.py`).
   `[A-Za-z0-9._:/-]`). When set, the backend sends it as the `model` query parameter to
   CAO's `POST /sessions`. Send `null` or leave the field out for no model override; an empty
   string is refused.
+* A Start waits for CAO as long as CAO's own bound for a successful start, from the
+  `provider_init_timeout` CAO's `GET /health` reports (`start_timeout_seconds` in
+  `cao_shelf/actions.py`): 445 s at CAO's default of 60 s. `GET /api/profiles` returns it as
+  `start_timeout_seconds`. If that runs out, the answer is `504 cao_timeout` with `retryable`
+  false and `detail.reason` `still_starting`: CAO may still be starting the session. A
+  provider that ran out of its own start time is `detail.reason` `provider_not_ready`. See
+  [api-contract.md](api-contract.md#start-wait).
 * `GET /health` of CAO is read at start, after an outage and every 5 minutes (not every
   minute): the design budget of about 2.75 requests per tick leaves no room for it.
 * Closed-helper history is read four sessions per tick. `history_total` stays `null` until
