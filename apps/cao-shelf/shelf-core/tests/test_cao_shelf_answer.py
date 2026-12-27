@@ -1034,51 +1034,98 @@ def test_start_error_unknown_provider(rig: ActionsRig) -> None:
     assert "imaginary_cli" not in e.message
 
 
-def test_start_error_kiro_agent_not_found(rig: ActionsRig) -> None:
-    _make_cao_fail(
-        rig,
-        400,
-        "Kiro agent 'analysis_supervisor' was not found in any agent directory CAO searches",
-    )
+def _kiro_refusal(fn: Any, *args: Any, **kwargs: Any) -> str:
+    """The detail CAO sends for a Kiro identity refusal: the message its raise site builds."""
+    from cli_agent_orchestrator.providers.kiro_identity import KiroAgentIdentityError
+
+    with pytest.raises(KiroAgentIdentityError) as exc:
+        fn(*args, **kwargs)
+    return str(exc.value)
+
+
+def _kiro_not_found(agent: str) -> str:
+    from cli_agent_orchestrator.providers.kiro_identity import require_kiro_agent_defined
+
+    return _kiro_refusal(require_kiro_agent_defined, agent, [])
+
+
+def _kiro_header(expected: str, observed: List[str], **kwargs: Any) -> str:
+    from cli_agent_orchestrator.providers.kiro_identity import require_header_identity
+
+    return _kiro_refusal(require_header_identity, expected, observed, **kwargs)
+
+
+@pytest.mark.parametrize("agent", ["analysis_supervisor", "team's-agent"])
+def test_start_error_kiro_agent_not_found(rig: ActionsRig, agent: str) -> None:
+    """Copilot P2 on #2048: CAO quotes the name without escaping, so it can hold an apostrophe."""
+    _make_cao_fail(rig, 400, _kiro_not_found(agent))
     e = err(rig.actions.start, _start_body())
     assert e.detail["reason"] == "profile_missing"
-    assert "analysis_supervisor" not in e.message
+    assert agent not in e.message
 
 
-def test_start_error_kiro_identity_not_confirmed(rig: ActionsRig) -> None:
-    _make_cao_fail(
-        rig,
-        400,
-        "Kiro agent identity not confirmed for 'analysis_supervisor': "
-        "no TUI header row matching the expected agent was found after kiro-cli started",
-    )
+def test_start_error_kiro_fallback_agent_is_refused(rig: ActionsRig) -> None:
+    """Copilot P2 on #2048: a Kiro fallback agent is refused before any install check, so the
+    remedy is another profile, not installing this one."""
+    from cli_agent_orchestrator.providers.kiro_identity import KIRO_FALLBACK_AGENTS
+
+    for i, agent in enumerate(sorted(KIRO_FALLBACK_AGENTS)):
+        _make_cao_fail(rig, 400, _kiro_not_found(agent))
+        e = err(rig.actions.start, _start_body(300 + i))
+        assert e.detail["reason"] == "profile_refused"
+        assert "fallback agent" in e.message and "not installed" not in e.message
+        assert agent not in e.message
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [
+        pytest.param(lambda: _kiro_header("analysis_supervisor", []), id="header_not_found"),
+        pytest.param(lambda: _kiro_header("team's-agent", []), id="apostrophe"),
+        pytest.param(
+            lambda: _kiro_header("developer", ["developer", "kiro_default"]), id="two_headers"
+        ),
+        pytest.param(lambda: _kiro_header("developer", ["develo…"]), id="partial_name"),
+        pytest.param(
+            lambda: _kiro_header("developer", ["developer"], fallback="kiro_default"),
+            id="fallback_notice",
+        ),
+    ],
+)
+def test_start_error_kiro_identity_not_confirmed(rig: ActionsRig, detail: Any) -> None:
+    """pr-review F1 on #2048: CAO raises these after kiro-cli started, so "did not start" and
+    "check that the CLI is installed" would send the user the wrong way."""
+    for i, provider in enumerate((None, "kiro_cli")):
+        _make_cao_fail(rig, 400, detail())
+        body = _start_body(400 + i) if provider is None else _start_body_with_provider(provider)
+        e = err(rig.actions.start, body)
+        assert e.detail["reason"] == "identity_unconfirmed"
+        assert "started" in e.message and "did not start" not in e.message
+        assert "pane width" in e.message and "kiro-cli version" in e.message
+        assert "developer" not in e.message and "analysis_supervisor" not in e.message
+
+
+@pytest.mark.parametrize(
+    ("observed", "expected"),
+    [("kiro_default", "developer"), ("team's-agent", "developer"), ("other", "team's-agent")],
+)
+def test_start_error_kiro_started_wrong_agent(
+    rig: ActionsRig, observed: str, expected: str
+) -> None:
+    """pr-review F1 on #2048: kiro-cli fell back because the agent is missing or did not load;
+    CAO's remedy is ``cao install <expected> --provider kiro_cli``."""
+    _make_cao_fail(rig, 400, _kiro_header(expected, [observed]))
     e = err(rig.actions.start, _start_body())
-    assert e.detail["reason"] == "provider_failed"
-    assert "analysis_supervisor" not in e.message
-    assert "kiro_cli" in e.message.lower() or "agent CLI" in e.message
+    assert e.detail["reason"] == "profile_missing"
+    assert observed not in e.message and expected not in e.message
 
 
-def test_start_error_kiro_identity_with_explicit_provider(rig: ActionsRig) -> None:
-    _make_cao_fail(
-        rig,
-        400,
-        "Kiro agent identity not confirmed for 'developer': no TUI header row found",
-    )
-    e = err(rig.actions.start, _start_body_with_provider("kiro_cli"))
-    assert e.detail["reason"] == "provider_failed"
-    assert "kiro_cli" in e.message
-
-
-def test_start_error_kiro_started_wrong_agent(rig: ActionsRig) -> None:
-    _make_cao_fail(
-        rig,
-        400,
-        "Kiro started agent 'other_agent' instead of 'developer'. "
-        "Check that the agent profile is correctly installed.",
-    )
-    e = err(rig.actions.start, _start_body())
-    assert e.detail["reason"] == "provider_failed"
-    assert "other_agent" not in e.message
+def test_start_error_kiro_wording_without_the_fixed_suffix_is_unknown(rig: ActionsRig) -> None:
+    """The name fields are anchored by CAO's fixed literals on both sides, not by a prefix only."""
+    _make_cao_fail(rig, 400, "Kiro started agent 'a' instead of 'b'. Something else.")
+    assert err(rig.actions.start, _start_body()).detail["reason"] == "unknown"
+    _make_cao_fail(rig, 400, "Kiro agent 'a' was not found")
+    assert err(rig.actions.start, _start_body(101)).detail["reason"] == "unknown"
 
 
 def test_start_error_fallback_for_unknown_detail(rig: ActionsRig) -> None:
@@ -1109,11 +1156,47 @@ def test_start_error_no_echo_of_request_values(rig: ActionsRig) -> None:
 
 
 def test_start_error_body_size_cap(rig: ActionsRig) -> None:
-    """A very large CAO body must not cause problems; the detail is capped."""
-    _make_cao_fail(rig, 400, "x" * 50_000)
+    """pr-review F3 on #2048: a body over 1 KiB is not read, even when its detail would match.
+    The detail alone classifies (name_taken); the padding key only makes the body too big."""
+    real_route = rig.cao._route
+
+    def padded(method: str, path: str, query: Dict[str, str], body: Any) -> Any:
+        if method == "POST" and path == "/sessions":
+            return 400, {"detail": "Session 'cao-x' already exists", "pad": "x" * 2000}
+        return real_route(method, path, query, body)
+
+    rig.cao._route = padded  # type: ignore[method-assign]
     e = err(rig.actions.start, _start_body())
-    assert e.detail["reason"] == "unknown"
     assert e.code == "cao_error"
+    assert e.detail["reason"] == "unknown"
+    _make_cao_fail(rig, 400, "Session 'cao-x' already exists")  # the same detail, unpadded
+    assert err(rig.actions.start, _start_body(101)).detail["reason"] == "name_taken"
+
+
+@pytest.mark.parametrize(
+    "path", ["/tmp/it's", "Z:\\O'Brien\\project", "/tmp/plain", 'C:\\say "hi"\\x']
+)
+@pytest.mark.parametrize(
+    "template",
+    [
+        "{p!r} is not a folder",
+        "{p!r} is a Windows path, but drive Z: is not mounted at /mnt/z. "
+        "Use the Linux path instead.",
+        "{p!r} leaves drive Z: (/x is not under /mnt/z)",
+    ],
+)
+def test_start_error_paths_in_either_quote_style(rig: ActionsRig, path: str, template: str) -> None:
+    """pr-review F2 and Copilot on #2048: utils/paths.py formats the path with ``!r``, which
+    switches to double quotes for a path holding an apostrophe."""
+    _make_cao_fail(rig, 400, template.format(p=path))
+    e = err(rig.actions.start, _start_body())
+    assert e.detail["reason"] == "directory_missing"
+    assert path not in e.message
+
+
+def test_start_error_unpaired_quotes_are_not_a_path(rig: ActionsRig) -> None:
+    _make_cao_fail(rig, 400, "'/tmp/x\" is not a folder")
+    assert err(rig.actions.start, _start_body()).detail["reason"] == "unknown"
 
 
 def test_start_error_non_json_body(rig: ActionsRig) -> None:
@@ -1185,7 +1268,7 @@ def test_start_error_known_provider_in_message(rig: ActionsRig) -> None:
     _make_cao_fail(
         rig,
         400,
-        "Kiro agent identity not confirmed for 'developer': no TUI header row found",
+        "Kiro capability probe for engine 'v2' timed out after 5.0s.",
     )
     e = err(rig.actions.start, _start_body_with_provider("claude_code"))
     assert e.detail["reason"] == "provider_failed"
@@ -1197,7 +1280,7 @@ def test_start_error_unknown_provider_uses_generic_message(rig: ActionsRig) -> N
     _make_cao_fail(
         rig,
         400,
-        "Kiro agent identity not confirmed for 'developer': no TUI header row found",
+        "Kiro capability probe for engine 'v2' timed out after 5.0s.",
     )
     e = err(rig.actions.start, _start_body_with_provider("custom_cli"))
     assert e.detail["reason"] == "provider_failed"

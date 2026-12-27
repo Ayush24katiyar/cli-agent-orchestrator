@@ -142,8 +142,10 @@ socket use an in-process fake CAO (`tests/cao_shelf_support.py`).
   and only when the conductor's `last_active` moved. "All history" reads at most 4 sessions
   per call and none after 8 s of CAO time, oldest cache first. A failed read leaves that
   session's cache as it was and the answer marked incomplete.
-* A failed Start returns `cao_error` with `detail.cao_status` and a fixed message. CAO's text
-  is never copied. Start accepts an optional `model` (1 to 128 characters of
+* A failed Start returns `cao_error` with `detail.cao_status`, `detail.reason` (the cause,
+  read from CAO's error text with patterns anchored to CAO's fixed wording; the list is in
+  [api-contract.md](api-contract.md#status-codes)) and a fixed message for that reason. CAO's
+  text is never copied. Start accepts an optional `model` (1 to 128 characters of
   `[A-Za-z0-9._:/-]`). When set, the backend sends it as the `model` query parameter to
   CAO's `POST /sessions`. Send `null` or leave the field out for no model override; an empty
   string is refused.

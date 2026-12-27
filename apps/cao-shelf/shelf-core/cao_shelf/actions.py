@@ -141,19 +141,31 @@ _RE_NAME_TAKEN = re.compile(r"^Session 'cao-[A-Za-z0-9_][A-Za-z0-9_-]*' already 
 _RE_UNKNOWN_PROVIDER = re.compile(r"^Unknown provider type: [A-Za-z0-9_.-]+$")
 # utils/paths.py:147
 _RE_CANNOT_EXPAND = re.compile(r"^Cannot expand .+: no home directory for that user$")
-# utils/paths.py:155-167,215,222,251,255-266 and others
+# utils/paths.py:155-167,215,222,251,255-266 and others. A path is formatted with ``!r``, which
+# quotes it with double quotes when it holds an apostrophe, so both paired quote styles match.
 _RE_WORKING_DIR = re.compile(
     r"^(?:Working directory |Folder )"
-    r"|^'.+' is a Windows path"
-    r"|^'.+' leaves drive "
-    r"|^'.+' is not a folder$"
+    r"|^(['\"]).+\1 is a Windows path"
+    r"|^(['\"]).+\2 leaves drive "
+    r"|^(['\"]).+\3 is not a folder$"
 )
-# providers/kiro_identity.py:220,233
-_RE_KIRO_PROFILE = re.compile(r"^Kiro agent '[^']+' (?:was not found|is refused)")
-# providers/kiro_identity.py:360-414
+# Agent names are put between single quotes without escaping, so a name can hold an apostrophe:
+# each name field is ``.+`` between CAO's fixed literals, and the match is anchored at the start.
+# providers/kiro_identity.py:220
+_RE_KIRO_REFUSED = re.compile(
+    r"^Kiro agent '.+' is refused: it is the agent a Kiro launch falls back to "
+)
+# providers/kiro_identity.py:233
+_RE_KIRO_NOT_FOUND = re.compile(
+    r"^Kiro agent '.+' was not found in any agent directory CAO searches "
+)
+# providers/kiro_identity.py:360-418: kiro-cli started, its header did not confirm the agent
 _RE_KIRO_IDENTITY = re.compile(r"^Kiro agent identity not confirmed for '")
-# providers/kiro_identity.py:402
-_RE_KIRO_WRONG = re.compile(r"^Kiro started agent '[^']+' instead of '")
+# providers/kiro_identity.py:402: kiro-cli started another agent (its fallback); the remedy CAO
+# gives is ``cao install <expected> --provider kiro_cli``
+_RE_KIRO_WRONG = re.compile(
+    r"^Kiro started agent '.+' instead of '.+'\. kiro-cli falls back to its built-in agent "
+)
 # providers/kiro_capabilities.py:188
 _RE_KIRO_MISSING_CLI = re.compile(
     r"^Kiro engine '[A-Za-z0-9_-]+' cannot start because 'kiro-cli' was not found\."
@@ -186,13 +198,26 @@ def _classify_start_error(cao_body: bytes, request_provider: Optional[str]) -> T
     if _RE_UNKNOWN_PROVIDER.search(cao_detail):
         return "provider_invalid", "The chosen provider is not available in this CAO version."
 
-    if _RE_KIRO_PROFILE.search(cao_detail):
+    if _RE_KIRO_REFUSED.search(cao_detail):
+        return (
+            "profile_refused",
+            "That profile is a Kiro fallback agent, which CAO does not launch. Choose a CAO "
+            "profile that is not a Kiro fallback agent.",
+        )
+
+    if _RE_KIRO_NOT_FOUND.search(cao_detail) or _RE_KIRO_WRONG.search(cao_detail):
         return "profile_missing", "The agent profile is not installed for the provider."
 
+    if _RE_KIRO_IDENTITY.search(cao_detail):
+        return (
+            "identity_unconfirmed",
+            "The CLI started, but CAO could not confirm which agent is running. Check the "
+            "agent profile, the kiro-cli version and the pane width, then retry.",
+        )
+
+    # The capability probe runs before kiro-cli starts: these mean the CLI did not start.
     if (
-        _RE_KIRO_IDENTITY.search(cao_detail)
-        or _RE_KIRO_WRONG.search(cao_detail)
-        or _RE_KIRO_MISSING_CLI.search(cao_detail)
+        _RE_KIRO_MISSING_CLI.search(cao_detail)
         or _RE_KIRO_PROBE_TIMEOUT.search(cao_detail)
         or _RE_KIRO_PROBE_UNUSABLE.search(cao_detail)
     ):
