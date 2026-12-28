@@ -106,9 +106,10 @@ def _readable(tail: List[str]) -> bool:
     return any(line.strip() for line in tail)
 
 
-# A write that CAO certainly did not type: the connection was refused before anything was sent, or
-# CAO answered 4xx. Anything else (a timeout, a reset or disconnect after the request went out, a
-# 5xx, an unreadable answer) may have typed it, so the prompt counts as answered.
+# A write that CAO certainly did not type: the connection was refused or not made in time, before
+# anything was sent, or CAO answered 4xx. Anything else (a read timeout, a reset or disconnect after
+# the request went out, a 5xx, an unreadable answer) may have typed it, so the prompt counts as
+# answered.
 _REFUSED_4XX_CODES = frozenset({"cao_auth_required", "not_found"})
 
 

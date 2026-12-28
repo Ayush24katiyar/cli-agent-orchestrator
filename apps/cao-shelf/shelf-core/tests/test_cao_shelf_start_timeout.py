@@ -171,6 +171,58 @@ def test_a_same_key_start_after_the_timeout_goes_to_cao_with_that_key(tmp_path: 
     assert out["conductor_id"]
 
 
+def _real_writer(rig: ActionsRig, port: int) -> None:
+    """Start through the real loopback opener, with a short read wait."""
+    from cao_shelf.actions import CaoWriter
+
+    rig.actions._factory = lambda url, obs: CaoWriter(f"http://127.0.0.1:{port}", observer=obs)
+    rig.actions.start_timeout = lambda: 0.3  # type: ignore[method-assign]
+
+
+def test_a_read_timeout_on_a_real_socket_is_still_starting(tmp_path: Path) -> None:
+    """The connection is made and the request sent; CAO (a listener that never answers) does
+    not answer in time, so it may still be starting the session."""
+    import socket
+
+    rig = _rig(tmp_path)
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        _real_writer(rig, listener.getsockname()[1])
+        e = _start_error(rig)
+    assert (e.code, e.retryable, e.detail) == ("cao_timeout", False, {"reason": "still_starting"})
+
+
+def test_a_connect_timeout_is_unreachable_not_still_starting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """pr-review F4 on #2048: a connection not made in time never reached CAO."""
+    import cao_shelf.cao as cao_mod
+
+    def no_connection(*args: Any, **kwargs: Any) -> Any:
+        raise TimeoutError("timed out")
+
+    rig = _rig(tmp_path)
+    monkeypatch.setattr(cao_mod.socket, "create_connection", no_connection)
+    _real_writer(rig, 9)
+    e = _start_error(rig)
+    assert (e.code, e.http_status, e.retryable) == ("cao_unreachable", 502, True)
+    assert e.message == "CAO is not reachable"
+    assert e.not_sent and e.detail is None
+
+
+def test_a_refused_connection_is_unreachable(tmp_path: Path) -> None:
+    import socket
+
+    with socket.socket() as probe:  # a port with nothing listening
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    rig = _rig(tmp_path)
+    _real_writer(rig, port)
+    e = _start_error(rig)
+    assert (e.code, e.retryable, e.not_sent) == ("cao_unreachable", True, True)
+
+
 def test_other_reads_still_say_timeouts_are_retryable(tmp_path: Path) -> None:
     rig = _rig(tmp_path)
     rig.cao.mode = "slow"
