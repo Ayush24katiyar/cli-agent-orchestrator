@@ -10,7 +10,7 @@ characters removed (``text.strip_invisible``).
 from __future__ import annotations
 
 import re
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from .text import strip_invisible
 
@@ -25,12 +25,15 @@ _CC_FOOTER_RE = re.compile(
     r"\s*\u2191/\u2193 to navigate \u00b7 [eE]nter to select \u00b7 [eE]sc to cancel\s*"
 )
 _OPTION_RE = re.compile(r"^\s*(?:\u276f\s+)?(\d+)\.\s+(.+)$")
+_CURSOR_RE = re.compile(r"^\s*\u276f\s+(\d+)\.\s")
 # The rows Claude Code adds under an AskUserQuestion's own options, recorded in
 # test/providers/fixtures/: "Type something else" (2.1.351, claude_code_2351_ask_user_question.txt)
-# and "Type something." then "Chat about this" (2.1.330, claude_code_896_herdr_*.txt). They open a
-# text box or a chat instead of answering, so they get no button; the typed answer covers them.
-_CHAT_ROW = "Chat about this"
-_TYPE_ROWS = frozenset({"Type something else", "Type something."})
+# and "Type something." then "Chat about this" (2.1.330, claude_code_896_herdr_*.txt). They are
+# offered like any option: the button sends the row's number and Claude Code opens its own text
+# box or chat. With the cursor on one of them its text box may have the focus, where a number is
+# typed as text (claude_code_896_herdr_named_session_focus_type_something.txt keeps the menu and
+# its footer), so that screen gets no buttons and the hosts show their typed answer.
+_FREE_TEXT_ROWS = frozenset({"Type something else", "Type something.", "Chat about this"})
 # suggested.maxItems in schemas/actions.schema.json
 MAX_SUGGESTED = 4
 
@@ -87,16 +90,17 @@ def _claude_code_menu(tail: List[str]) -> List[Dict[str, str]]:
     the real dialog (an agent can print a fake menu and footer above a permission dialog, whose
     own footer is different), and its rows are not what a number would select.
 
-    From the footer, blank lines are skipped. The lines above them, up to the first option
-    line (``N. label``, optionally behind the ``❯`` cursor), are that option's description;
-    the column of its number is the option column, and each of those lines must be indented
-    deeper than it. The walk then goes up: a numbered line whose number is in the option
-    column is an option; a line indented deeper than the option column (numbered or not) is
-    a description; a blank line or any other line ends the walk.
+    From the footer, blank lines are skipped; the lines above them, up to the next blank line,
+    are the block. The option column (the column of the option numbers) comes from the real
+    option rows, never from a description: it is the column of the ``❯`` cursor row when the
+    block has one (every recorded menu does), and that row must then be one of the options read.
+    A block with no cursor row is read once per column that has a numbered line; when more than
+    one column gives a list (a numbered description under the last option reads as an option 1
+    too), what a number selects is not known, so none is offered. ``_walk`` reads one column.
 
-    Returns ``[]`` when the option numbers are not 1, 2, 3, ... from the top, and when more
-    than ``MAX_SUGGESTED`` options remain once the trailing free-text rows (``_CHAT_ROW``,
-    then one of ``_TYPE_ROWS``) are removed: a cut list would hide options, so none is offered.
+    Returns ``[]`` when the option numbers are not 1, 2, 3, ... from the top, when there are
+    more than ``MAX_SUGGESTED`` options (a cut list would hide options), and when the cursor is
+    on a free-text row (``_FREE_TEXT_ROWS``). The free-text rows are offered like any option.
     """
     rows = list(tail)
     while rows and not rows[-1].strip():
@@ -107,36 +111,58 @@ def _claude_code_menu(tail: List[str]) -> List[Dict[str, str]]:
     idx = len(rows) - 2
     while idx >= 0 and not rows[idx].strip():
         idx -= 1
+    top = idx
+    while top >= 0 and rows[top].strip():
+        top -= 1
+    block = range(top + 1, idx + 1)
 
-    below: List[int] = []  # indents of the description lines of the last option
-    while idx >= 0 and rows[idx].strip() and not _OPTION_RE.match(rows[idx]):
-        below.append(_indent(rows[idx]))
+    cursors = [(i, m.start(1)) for i in block if (m := _CURSOR_RE.match(rows[i])) is not None]
+    raw: Optional[List[Tuple[str, str, int]]]
+    if cursors:
+        if len(cursors) != 1:
+            return []
+        cursor_at, num_col = cursors[0]
+        raw = _walk(rows, idx, num_col)
+        picked = [text for _, text, i in raw or [] if i == cursor_at]
+        if not picked or picked[0] in _FREE_TEXT_ROWS:
+            return []
+    else:
+        columns = sorted({m.start(1) for i in block if (m := _OPTION_RE.match(rows[i]))})
+        found = [r for r in (_walk(rows, idx, col) for col in columns) if r is not None]
+        if len(found) != 1:
+            return []
+        raw = found[0]
+
+    if raw is None or len(raw) > MAX_SUGGESTED:
+        return []
+    return [{"label": f"{num}. {text}", "send": num} for num, text, _ in raw]
+
+
+def _walk(rows: List[str], idx: int, num_col: int) -> Optional[List[Tuple[str, str, int]]]:
+    """The options read up from ``rows[idx]`` with their numbers in column ``num_col``.
+
+    The lines below the lowest option must be indented deeper than ``num_col``. Going up, a
+    numbered line whose number is in ``num_col`` is an option; a line indented deeper (numbered
+    or not) is a description; a blank line or any other line ends the walk. ``None`` when there
+    is no option or the numbers are not 1, 2, 3, ... from the top. Each option is
+    ``(number, label, row index)``."""
+    while idx >= 0 and rows[idx].strip():
+        m = _OPTION_RE.match(rows[idx])
+        if m is not None and m.start(1) == num_col:
+            break
+        if _indent(rows[idx]) <= num_col:
+            return None
         idx -= 1
-    first = _OPTION_RE.match(rows[idx]) if idx >= 0 else None
-    if first is None:
-        return []
-    num_col = first.start(1)
-    if any(indent <= num_col for indent in below):
-        return []
-
-    raw: List[Tuple[str, str]] = []
+    raw: List[Tuple[str, str, int]] = []
     while idx >= 0 and rows[idx].strip():
         line = rows[idx]
         m = _OPTION_RE.match(line)
         if m is not None and m.start(1) == num_col:
-            raw.append((m.group(1), m.group(2).strip()))
+            raw.append((m.group(1), m.group(2).strip(), idx))
         elif (m.start(1) if m is not None else _indent(line)) <= num_col:
             break
         idx -= 1
-
     raw.reverse()
-    if [num for num, _ in raw] != [str(i + 1) for i in range(len(raw))]:
-        return []
-
-    if raw and raw[-1][1] == _CHAT_ROW:
-        raw.pop()
-    if raw and raw[-1][1] in _TYPE_ROWS:
-        raw.pop()
-    if len(raw) > MAX_SUGGESTED:
-        return []
-    return [{"label": f"{num}. {text}", "send": num} for num, text in raw]
+    if not raw or [num for num, _, _ in raw] != [str(i + 1) for i in range(len(raw))]:
+        return None
+    return raw

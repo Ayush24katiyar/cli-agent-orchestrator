@@ -1470,9 +1470,11 @@ def test_screen_text_shown_without_damage(tmp_path: Path) -> None:
 def test_claude_suggestions_from_screen(tmp_path: Path) -> None:
     rig = _screen_rig(tmp_path)
     got = rig.actions.prompt(WAITING)
-    assert len(got["suggested"]) == 2
-    assert got["suggested"][0] == {"label": "1. Red", "send": "1"}
-    assert got["suggested"][1] == {"label": "2. Blue", "send": "2"}
+    assert got["suggested"] == [
+        {"label": "1. Red", "send": "1"},
+        {"label": "2. Blue", "send": "2"},
+        {"label": "3. Type something else", "send": "3"},
+    ]
 
 
 def test_no_claude_suggestions_from_fallback(tmp_path: Path) -> None:
@@ -1533,7 +1535,7 @@ def test_mock_cli_suggest_works_on_screen_text(tmp_path: Path) -> None:
 def test_claude_code_menu_parsing() -> None:
     tail = prompts.clean_screen(MENU_FIXTURE)
     got = prompts.suggest_from_screen(tail, "claude_code")
-    assert got == [{"label": "1. Red", "send": "1"}, {"label": "2. Blue", "send": "2"}]
+    assert [s["label"] for s in got] == ["1. Red", "2. Blue", "3. Type something else"]
 
 
 def test_claude_code_menu_with_capital_enter() -> None:
@@ -1543,7 +1545,9 @@ def test_claude_code_menu_with_capital_enter() -> None:
     assert got == [{"label": "1. Yes", "send": "1"}, {"label": "2. No", "send": "2"}]
 
 
-def test_claude_code_free_text_excluded() -> None:
+def test_claude_code_free_text_offered() -> None:
+    """Copilot on #2048 (Kiro Crew AnswerBox): Kiro Crew shows the suggestions instead of its
+    typed form, so the free-text row is a button that opens Claude Code's own text box."""
     screen = (
         "  1. Red\n"
         "  2. Blue\n"
@@ -1553,11 +1557,14 @@ def test_claude_code_free_text_excluded() -> None:
     )
     tail = prompts.clean_screen(screen)
     got = prompts.suggest_from_screen(tail, "claude_code")
-    assert len(got) == 2
-    assert [s["send"] for s in got] == ["1", "2"]
+    assert got == [
+        {"label": "1. Red", "send": "1"},
+        {"label": "2. Blue", "send": "2"},
+        {"label": "3. Type something else", "send": "3"},
+    ]
 
 
-def test_claude_code_chat_about_excluded() -> None:
+def test_claude_code_chat_about_offered() -> None:
     screen = (
         "  1. Apply fix\n"
         "  2. Chat about this\n"
@@ -1566,7 +1573,10 @@ def test_claude_code_chat_about_excluded() -> None:
     )
     tail = prompts.clean_screen(screen)
     got = prompts.suggest_from_screen(tail, "claude_code")
-    assert got == [{"label": "1. Apply fix", "send": "1"}]
+    assert got == [
+        {"label": "1. Apply fix", "send": "1"},
+        {"label": "2. Chat about this", "send": "2"},
+    ]
 
 
 def test_no_footer_no_suggestions() -> None:
@@ -1632,12 +1642,29 @@ def _menu(*rows: str) -> List[Dict[str, str]]:
 
 def test_recorded_2351_menu_gets_its_options() -> None:
     """The AskUserQuestion screen recorded from Claude Code 2.1.351 (descriptions under each
-    option, the cursor on 1, "Type something else" last). Pins behaviour the parser had
-    before the review fixes."""
+    option, the cursor on 1, "Type something else" last)."""
     got = prompts.suggest_from_screen(
         prompts.clean_screen(RECORDED_2351.read_text("utf-8")), "claude_code"
     )
-    assert got == [{"label": "1. Red", "send": "1"}, {"label": "2. Blue", "send": "2"}]
+    assert got == [
+        {"label": "1. Red", "send": "1"},
+        {"label": "2. Blue", "send": "2"},
+        {"label": "3. Type something else", "send": "3"},
+    ]
+
+
+def test_recorded_2351_menu_with_the_cursor_on_type_something_else_gets_no_buttons() -> None:
+    """With the cursor on the free-text row its text box may have the focus, and a number sent
+    there is typed as text (the 2.1.330 recording keeps the menu and its footer then)."""
+    screen = RECORDED_2351.read_text("utf-8")
+    screen = screen.replace("  \u276f 1. Red", "    1. Red").replace(
+        "    3. Type something else", "  \u276f 3. Type something else"
+    )
+    tail = prompts.clean_screen(screen)
+    assert any("\u276f 3. Type something else" in line for line in tail)
+    assert prompts.suggest_from_screen(tail, "claude_code") == []
+    for row in ("Type something.", "Chat about this"):
+        assert _menu("    1. Red", f"  \u276f 2. {row}", "", FOOTER) == []
 
 
 def test_a_fake_menu_above_a_permission_dialog_gets_no_buttons() -> None:
@@ -1671,23 +1698,53 @@ def test_more_than_four_options_get_no_buttons() -> None:
     rows = [f"  {i}. Option {i}" for i in range(1, 6)]
     assert _menu(*rows, "", FOOTER) == []
     assert len(_menu(*rows[:4], "", FOOTER)) == 4
-    # the free-text rows do not count toward the cap
-    assert len(_menu(*rows[:4], "  5. Type something.", "  6. Chat about this", "", FOOTER)) == 4
+    # the free-text rows count toward the cap: a button for each, or none
+    assert _menu(*rows[:3], "  4. Type something.", "  5. Chat about this", "", FOOTER) == []
+    got = _menu(*rows[:2], "  3. Type something.", "  4. Chat about this", "", FOOTER)
+    assert [s["send"] for s in got] == ["1", "2", "3", "4"]
 
 
 def test_a_real_option_starting_with_type_keeps_its_button() -> None:
-    """Copilot and pr-review F10 on #2048: only the recorded free-text rows are dropped."""
     got = _menu("  1. Lint", "  2. Type checking", "", FOOTER)
     assert got == [{"label": "1. Lint", "send": "1"}, {"label": "2. Type checking", "send": "2"}]
     got = _menu("  1. Red", "  2. Chat about colours", "  3. Type something else", "", FOOTER)
-    assert [s["label"] for s in got] == ["1. Red", "2. Chat about colours"]
+    assert [s["label"] for s in got] == [
+        "1. Red",
+        "2. Chat about colours",
+        "3. Type something else",
+    ]
 
 
-def test_the_free_text_rows_are_removed_once_each() -> None:
-    got = _menu("  1. Type something.", "  2. Type something else", "", FOOTER)
-    assert got == [{"label": "1. Type something.", "send": "1"}]
+def test_the_free_text_rows_are_labelled_as_rendered() -> None:
     got = _menu("  1. Red", "  2. Type something.", "  3. Chat about this", "", FOOTER)
-    assert got == [{"label": "1. Red", "send": "1"}]
+    assert got == [
+        {"label": "1. Red", "send": "1"},
+        {"label": "2. Type something.", "send": "2"},
+        {"label": "3. Chat about this", "send": "3"},
+    ]
+
+
+def test_a_numbered_description_under_the_last_option_is_not_the_option_column() -> None:
+    """Copilot P1 on #2048: "1. Choose blue" (column 7) under the last option, just above the
+    footer, was taken as the option column, and its button sent "1", which selects Red."""
+    rows = ("  \u276f 1. Red", "    2. Blue", "       1. Choose blue", "", FOOTER)
+    assert [s["send"] for s in _menu(*rows)] == ["1", "2"]
+    assert [s["label"] for s in _menu(*rows)] == ["1. Red", "2. Blue"]
+    # without a cursor row both columns read as a menu, so nothing is offered
+    assert _menu("    1. Red", "    2. Blue", "       1. Choose blue", "", FOOTER) == []
+
+
+def test_the_cursor_row_sets_the_option_column() -> None:
+    # a numbered line directly above the options, shallower, is not read as the menu
+    got = _menu("1. done", "  \u276f 1. Red", "    2. Blue", "", FOOTER)
+    assert [s["label"] for s in got] == ["1. Red", "2. Blue"]
+    # without the cursor, that line also reads as a menu (option 1 "done"): nothing is offered
+    assert _menu("1. done", "    1. Red", "    2. Blue", "", FOOTER) == []
+    # a cursor row that is not one of the options read, or two cursor rows, give nothing
+    assert (
+        _menu("  \u276f 1. Old", "  Pick a colour", "    1. Red", "    2. Blue", "", FOOTER) == []
+    )
+    assert _menu("  \u276f 1. Red", "  \u276f 2. Blue", "", FOOTER) == []
 
 
 def test_a_numbered_description_is_not_an_option() -> None:
