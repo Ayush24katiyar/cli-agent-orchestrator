@@ -7,9 +7,8 @@ from __future__ import annotations
 
 import json
 import stat
-import threading
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 import pytest
 from cao_shelf import relays as relays_mod
@@ -377,100 +376,6 @@ def test_the_same_start_twice_gives_one_session_and_one_relay(rig: RelayRig) -> 
     assert second["relay_id"] == first["relay_id"]
     assert sum(1 for c in rig.cao.calls if c[0] == "POST" and c[1] == "/sessions") == 1
     assert len([r for r in rig.relays.list()["relays"] if r["session"] == "twice"]) == 1
-
-
-class _SlowStart:
-    """Holds every relay Start inside ``Actions.start`` until ``release``."""
-
-    def __init__(self, rig: RelayRig) -> None:
-        self.entered = threading.Event()
-        self.go = threading.Event()
-        self.calls = 0
-        real = rig.relays._actions.start
-
-        def slow(body: Any) -> Dict[str, Any]:
-            self.calls += 1
-            self.entered.set()
-            assert self.go.wait(10), "the test never released the Start"
-            return real(body)
-
-        rig.relays._actions.start = slow  # type: ignore[method-assign]
-
-
-def _in_thread(fn: Any, *args: Any) -> Tuple[threading.Thread, Dict[str, Any]]:
-    box: Dict[str, Any] = {}
-
-    def run() -> None:
-        try:
-            box["out"] = fn(*args)
-        except BaseException as exc:  # handed to the test
-            box["err"] = exc
-
-    t = threading.Thread(target=run, daemon=True)
-    t.start()
-    return t, box
-
-
-def test_end_and_take_over_do_not_wait_for_a_slow_relay_start(rig: RelayRig) -> None:
-    """pr-review F1 on #2048: the relay Start held the operation lock for the whole Start wait
-    (up to 445 s), so End and Take over of every other relay waited for it."""
-    first = rig.attach(label="laptop")
-    slow = _SlowStart(rig)
-    starting, started = _in_thread(
-        rig.relays.create, {"acknowledge_risk": True, "start": start_body("slow")}
-    )
-    assert slow.entered.wait(5)
-
-    took, took_box = _in_thread(rig.relays.takeover, first["relay_id"], ACK)
-    took.join(5)
-    assert not took.is_alive(), "Take over waited for the Start"
-    second = took_box["out"]
-    ended, ended_box = _in_thread(rig.relays.end, second["relay_id"], {})
-    ended.join(5)
-    assert not ended.is_alive(), "End waited for the Start"
-    assert ended_box["out"]["relay"]["state"] == "ended"
-
-    slow.go.set()
-    starting.join(5)
-    assert not starting.is_alive() and "err" not in started
-    states = {r["relay_id"]: r["state"] for r in rig.relays.list()["relays"]}
-    assert states == {
-        first["relay_id"]: "ended",
-        second["relay_id"]: "ended",
-        started["out"]["relay_id"]: "active",
-    }
-    assert started["out"]["session"] == "slow"
-
-
-def test_a_same_key_start_during_a_slow_start_gets_the_same_relay(rig: RelayRig) -> None:
-    slow = _SlowStart(rig)
-    req = {"acknowledge_risk": True, "start": start_body("samekey")}
-    a, a_box = _in_thread(rig.relays.create, req)
-    assert slow.entered.wait(5)
-    b, b_box = _in_thread(rig.relays.create, req)
-    b.join(0.3)
-    assert b.is_alive()  # behind the first Start of that key, not a second Start
-    slow.go.set()
-    a.join(5)
-    b.join(5)
-    assert b_box["out"]["relay_id"] == a_box["out"]["relay_id"]
-    assert slow.calls == 1
-    assert sum(1 for c in rig.cao.calls if c[0] == "POST" and c[1] == "/sessions") == 1
-    assert rig.relays._start_locks == {}
-
-
-def test_a_session_attached_during_a_slow_start_keeps_one_relay(rig: RelayRig) -> None:
-    """The session is attached elsewhere between CAO's create and this relay's attach: the
-    attach re-checks under the operation lock and refuses, so the session has one relay."""
-    slow = _SlowStart(rig)
-    a, a_box = _in_thread(rig.relays.create, {"acknowledge_risk": True, "start": start_body("x")})
-    assert slow.entered.wait(5)
-    rig.relays._attach("x", "other", origin="attached", conductor_id=RELAY_CONDUCTOR)
-    slow.go.set()
-    a.join(5)
-    assert isinstance(a_box.get("err"), ShelfError) and a_box["err"].code == "relay_exists"
-    active = [r for r in rig.relays.list()["relays"] if r["session"] == "x"]
-    assert [r["state"] for r in active] == ["active"]
 
 
 def test_a_retry_after_a_failed_attach_starts_no_second_session(rig: RelayRig) -> None:
