@@ -246,6 +246,7 @@ _INIT_TIMEOUT_NAMES: Dict[str, Tuple[str, bool]] = {
     "Grok CLI": ("grok_cli", True),  # grok_cli.py:755
     "Hermes": ("hermes", False),  # hermes.py:212, 120 s
     "Kimi CLI": ("kimi_cli", True),  # kimi_cli.py:2321, max(120, T)
+    "MiniMax Code": ("mcode", True),  # minimax_code.py:530, max(120, T), "{:g}s"
     "Antigravity CLI": ("antigravity_cli", True),  # antigravity_cli.py:830, max(180, T)
     "Qwen Code": ("qwen_cli", True),  # qwen_cli.py:452, max(180, T)
     "OMP": ("omp", True),  # omp.py:188

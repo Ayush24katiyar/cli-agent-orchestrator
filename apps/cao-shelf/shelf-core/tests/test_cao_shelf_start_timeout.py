@@ -230,6 +230,9 @@ def test_kiro_prompt_timeout_profile_with_an_apostrophe(tmp_path: Path) -> None:
         ("Grok CLI initialization timed out after 60s", "grok_cli", True),
         ("Hermes initialization timed out after 120 seconds", "hermes", False),
         ("Kimi CLI initialization timed out after 120.0 seconds", "kimi_cli", True),
+        # Copilot and pr-review F3 on #2048: minimax_code.py, max(120, T) formatted with :g
+        ("MiniMax Code initialization timed out after 120s", "mcode", True),
+        ("MiniMax Code initialization timed out after 600s", "mcode", True),
         ("Antigravity CLI initialization timed out after 180.0 seconds", "antigravity_cli", True),
         ("Qwen Code initialization timed out after 180 seconds", "qwen_cli", True),
         ("OMP initialization timed out after 60s", "omp", True),
