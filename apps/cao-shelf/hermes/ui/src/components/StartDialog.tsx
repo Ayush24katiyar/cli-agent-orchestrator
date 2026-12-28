@@ -41,7 +41,9 @@ export function StartDialog({ onClose }: { onClose: () => void }) {
   const modelBad = modelProblem(model)
   const complete = profile !== '' && cwd.trim() !== '' && !nameBad && !modelBad
   const ready = complete && !busy
-  // a part-filled form ignores Escape and a click outside; Cancel still closes it
+  // a part-filled form ignores Escape and a click outside; Cancel still closes it. While a Start is
+  // pending nothing closes the dialog: closing does not stop the Start, and a dialog opened again
+  // has a new idempotency key, so a second Start would make a second session
   const dirty = provider !== '' || cwd !== '' || message !== '' || name !== '' || model !== ''
   const chosen = profiles ? profiles.find(p => p.name === profile) : undefined
 
@@ -191,7 +193,7 @@ export function StartDialog({ onClose }: { onClose: () => void }) {
           <ErrorNotice className="cs-gap" message={error} />
         </form>
         <DialogFooter>
-          <Button variant="outline" onClick={onClose}>
+          <Button variant="outline" disabled={busy} onClick={onClose}>
             Cancel
           </Button>
           <Button disabled={!ready} onClick={() => submit()}>

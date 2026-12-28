@@ -282,7 +282,8 @@ Do this only when a terminal status is `waiting_user_answer`.
    - Click a suggested answer after **Sends at once:** (**Approve** / **Deny** for
      `mock_cli`; numbered menu options for `claude_code` when CAO supports `mode=screen`
      (older CAO servers show no suggestions for Claude Code)). The page sends it at once.
-     There is no second click.
+     There is no second click. A Claude Code row such as **Type something else** opens
+     Claude Code's own text box; then type the answer in the box next to the buttons.
    - Or type an answer (at most 2,000 characters) next to them, then click **Send answer**.
 
 The page reads the question again every 10 seconds and each time the terminal changes. If
@@ -292,7 +293,8 @@ again**.
 
 The plugin reads the terminal again before it sends, and sends only to the question the
 page showed. The card says what happened:
-- Not waiting: **is no longer waiting. Nothing was sent.** in place of the answer box.
+- Not waiting: **is no longer waiting. Nothing was sent.** in place of the answer box,
+  until a read shows a new question from that terminal; then the answer box is back.
 - Different question: **asks something new. Nothing was sent.** The page reads the new
   question and clears your typed answer.
 - Answered in the last 30 seconds: **was answered moments ago. Nothing was sent.**
@@ -319,7 +321,9 @@ page showed. The card says what happened:
 8. Click **Start**.
 
 Nothing is sent before you click **Start**. A field left empty is not sent. Once you have
-typed in the dialog, Escape and a click outside it do not close it; **Cancel** does. When
+typed in the dialog, Escape and a click outside it do not close it; **Cancel** does. While
+**Starting...** shows, nothing closes the dialog and **Cancel** is off: closing would not stop
+the start, and a new dialog would start a second session. When
 the start succeeds, the dialog closes and the page reads the shelf again. If the start
 fails, the dialog shows why; click **Start** again in the same dialog (same request, not a
 second session).

@@ -42,6 +42,8 @@ export function AnswerBox({ ask }: { ask: Ask }) {
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   // the token of the prompt the user last saw, and what they have typed, as seen by the read
   const shown = useRef('')
+  // the token answered with when the terminal said not_waiting: a read with another token is a new question
+  const goneAt = useRef<string | null>(null)
   const typed = useRef('')
   typed.current = text
 
@@ -65,6 +67,12 @@ export function AnswerBox({ ask }: { ask: Ask }) {
             setChanged(true)
           }
           if (seen) shown.current = seen
+          // the box stays mounted while the terminal asks again (it is keyed by terminal id), so a new
+          // answerable prompt brings the controls back
+          if (seen && goneAt.current !== null && seen !== goneAt.current) {
+            goneAt.current = null
+            setGone(false)
+          }
           setPrompt(d)
           setLoadError(null)
         })
@@ -108,6 +116,7 @@ export function AnswerBox({ ask }: { ask: Ask }) {
     } catch (e) {
       const se = toShelfError(e)
       if (se.code === 'not_waiting') {
+        goneAt.current = token
         setGone(true)
         refresh()
       } else if (se.code === 'already_answered') {

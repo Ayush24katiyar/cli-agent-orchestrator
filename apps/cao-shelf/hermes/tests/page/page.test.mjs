@@ -351,6 +351,30 @@ test('start: a Start CAO is still running keeps the dialog open and says to chec
   assert.ok(!text().includes('Try again'))
 })
 
+test('start: while a Start is pending, Cancel and Escape do not close the dialog', async () => {
+  // Copilot on #2048: closing does not stop the Start, and a dialog opened again has a new
+  // idempotency key, so a second Start would make a second session.
+  let finish = null
+  await mount({
+    'GET /shelf': () => shelf(UP, []),
+    'GET /profiles': () => ({ profiles: [{ name: 'dev' }], start_timeout_seconds: 445 }),
+    'POST /sessions': () => new Promise(resolve => { finish = resolve })
+  })
+  await click(button('Start session'))
+  await type(field('Working directory (required)'), '/tmp/x')
+  await click(button('Start'))
+  assert.ok(button('Starting...'))
+  assert.equal(button('Cancel').disabled, true)
+  await click(button('Cancel'))
+  assert.ok(dialog(), 'Cancel does not close a pending Start')
+  await key(field('Working directory (required)'), 'Escape')
+  assert.ok(dialog(), 'Escape does not close a pending Start')
+  await act(async () => finish({ session: 's1', conductor_id: 'c1' }))
+  await flush()
+  assert.equal(dialog(), null, 'the dialog closes once the Start answers')
+  assert.equal(sent('/sessions').length, 1)
+})
+
 // --------------------------------------------------------------------------------------- answer
 /** Open the prompt tail of the answer box, when it is closed. */
 async function showPrompt() {
@@ -507,6 +531,37 @@ test('answering a terminal that is no longer waiting says nothing was sent', asy
   await click(button('Send answer'))
   assert.ok(card('ap').textContent.includes('helper-a is no longer waiting. Nothing was sent.'))
   assert.equal(input('Type an answer...'), null, 'the terminal-gone state replaces the answer box')
+})
+
+test('after not_waiting, a new question on the same terminal brings the answer box back', async () => {
+  // Copilot on #2048: the box is keyed by terminal id, so it stays mounted when the shelf never
+  // sees the terminal leave waiting; the controls must not stay hidden for the next question.
+  const state = { tail: ['Allow? [y/n]'] }
+  let waiting = false
+  await mount({
+    'GET /shelf': () => waitingShelf(),
+    'GET /terminals/w1/prompt': promptRoute(state),
+    'POST /terminals/w1/answer': () =>
+      waiting ? { delivered: true } : { error: { code: 'not_waiting', message: 'that terminal is no longer waiting' } }
+  })
+  await type(input('Type an answer...'), 'y')
+  await click(button('Send answer'))
+  assert.ok(card('ap').textContent.includes('helper-a is no longer waiting. Nothing was sent.'))
+  await tick(10000) // the same prompt read again: still gone
+  assert.equal(input('Type an answer...'), null)
+
+  state.tail = ['Run the migration? [y/n]']
+  waiting = true
+  await tick(10000)
+  assert.ok(!card('ap').textContent.includes('is no longer waiting'))
+  assert.ok(text().includes('helper-a asks: \u201cRun the migration? [y/n]\u201d'))
+  await type(input('Type an answer...'), 'n')
+  await click(button('Send answer'))
+  assert.deepEqual(sent('/terminals/w1/answer').at(-1).body, {
+    answer: 'n',
+    expect_status: 'waiting_user_answer',
+    prompt_token: tokenOf(state)
+  })
 })
 
 // ------------------------------------------- the answer reaches the prompt read (Copilot P1 on #1676)

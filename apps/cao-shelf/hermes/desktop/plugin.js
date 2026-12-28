@@ -519,6 +519,7 @@ function AnswerBox({ ask }) {
   const [reads, setReads] = useState(0);
   const timer = useRef(null);
   const shown = useRef("");
+  const goneAt = useRef(null);
   const typed = useRef("");
   typed.current = text;
   useEffect(() => {
@@ -535,6 +536,10 @@ function AnswerBox({ ask }) {
           setChanged(true);
         }
         if (seen) shown.current = seen;
+        if (seen && goneAt.current !== null && seen !== goneAt.current) {
+          goneAt.current = null;
+          setGone(false);
+        }
         setPrompt(d);
         setLoadError(null);
       }).catch((err) => {
@@ -574,6 +579,7 @@ function AnswerBox({ ask }) {
     } catch (e) {
       const se = toShelfError(e);
       if (se.code === "not_waiting") {
+        goneAt.current = token;
         setGone(true);
         refresh();
       } else if (se.code === "already_answered") {
@@ -1154,7 +1160,7 @@ function StartDialog({ onClose }) {
           /* @__PURE__ */ jsx(ErrorNotice, { className: "cs-gap", message: error })
         ] }),
         /* @__PURE__ */ jsxs(DialogFooter, { children: [
-          /* @__PURE__ */ jsx(Button, { variant: "outline", onClick: onClose, children: "Cancel" }),
+          /* @__PURE__ */ jsx(Button, { variant: "outline", disabled: busy, onClick: onClose, children: "Cancel" }),
           /* @__PURE__ */ jsx(Button, { disabled: !ready, onClick: () => submit(), children: busy ? "Starting..." : "Start" })
         ] })
       ] })
