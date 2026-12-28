@@ -25,9 +25,21 @@ import re
 import secrets
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 from . import tiering
 from .actions import START, Actions
@@ -347,7 +359,10 @@ class Relays:
         self._clock = clock
         self._ops_target = ops_target
         self._lock = threading.RLock()  # the records
-        self._op_lock = threading.RLock()  # one create, end or take over at a time
+        # one attach, end or take over at a time; a relay's CAO Start runs outside it
+        self._op_lock = threading.RLock()
+        # idempotency key -> (lock, number of callers using it): one relay Start per key
+        self._start_locks: Dict[str, Tuple[threading.Lock, int]] = {}
         self._records: List[Dict[str, Any]] = self._load()
         self._wake = threading.Event()
         self._stop = threading.Event()
@@ -497,16 +512,21 @@ class Relays:
 
     def _start_and_attach(self, start: Dict[str, Any], label: Optional[str]) -> Dict[str, Any]:
         key = start["idempotency_key"]
-        with self._op_lock:
-            prior = self._by_start_key(key)
-            if prior is not None:
-                out = self.summary(prior)
-                model = start.get("model") or None
-                if model is not None and prior.get("conductor_id"):
-                    out["model_honored"] = self._replay_model_honored(prior, model)
-                return out
-            # a relay that would be refused must not leave a started session behind
-            self._check_cao_target()
+        # A Start can wait minutes for CAO (``start_timeout_seconds``), so it runs outside the
+        # operation lock: End, Take over and other relays do not wait for it. The key's own lock
+        # keeps a same-key retry behind it, so the retry finds this relay instead of attaching
+        # a second time; ``_attach`` re-checks the session under the operation lock.
+        with self._start_key_lock(key):
+            with self._op_lock:
+                prior = self._by_start_key(key)
+                if prior is not None:
+                    out = self.summary(prior)
+                    model = start.get("model") or None
+                    if model is not None and prior.get("conductor_id"):
+                        out["model_honored"] = self._replay_model_honored(prior, model)
+                    return out
+                # a relay that would be refused must not leave a started session behind
+                self._check_cao_target()
             # the Start path, its validation and its idempotency memo, with the handshake first
             result = self._actions.start({**start, "message": HANDSHAKE})
             session = check_name(result["session"])
@@ -523,6 +543,23 @@ class Relays:
             if "model_honored" in result:
                 out["model_honored"] = result["model_honored"]
             return out
+
+    @contextmanager
+    def _start_key_lock(self, key: str) -> Iterator[None]:
+        """One relay Start per idempotency key at a time. An entry goes when no caller uses it."""
+        with self._lock:
+            lock, users = self._start_locks.get(key, (threading.Lock(), 0))
+            self._start_locks[key] = (lock, users + 1)
+        try:
+            with lock:
+                yield
+        finally:
+            with self._lock:
+                lock, users = self._start_locks[key]
+                if users > 1:
+                    self._start_locks[key] = (lock, users - 1)
+                else:
+                    del self._start_locks[key]
 
     def _by_start_key(self, key: str) -> Optional[Dict[str, Any]]:
         with self._lock:
