@@ -282,8 +282,7 @@ Do this only when a terminal status is `waiting_user_answer`.
    - Click a suggested answer after **Sends at once:** (**Approve** / **Deny** for
      `mock_cli`; numbered menu options for `claude_code` when CAO supports `mode=screen`
      (older CAO servers show no suggestions for Claude Code)). The page sends it at once.
-     There is no second click. A Claude Code row such as **Type something else** opens
-     Claude Code's own text box; then type the answer in the box next to the buttons.
+     There is no second click.
    - Or type an answer (at most 2,000 characters) next to them, then click **Send answer**.
 
 The page reads the question again every 10 seconds and each time the terminal changes. If

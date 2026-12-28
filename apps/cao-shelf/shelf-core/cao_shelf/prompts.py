@@ -28,12 +28,16 @@ _OPTION_RE = re.compile(r"^\s*(?:\u276f\s+)?(\d+)\.\s+(.+)$")
 _CURSOR_RE = re.compile(r"^\s*\u276f\s+(\d+)\.\s")
 # The rows Claude Code adds under an AskUserQuestion's own options, recorded in
 # test/providers/fixtures/: "Type something else" (2.1.351, claude_code_2351_ask_user_question.txt)
-# and "Type something." then "Chat about this" (2.1.330, claude_code_896_herdr_*.txt). They are
-# offered like any option: the button sends the row's number and Claude Code opens its own text
-# box or chat. With the cursor on one of them its text box may have the focus, where a number is
-# typed as text (claude_code_896_herdr_named_session_focus_type_something.txt keeps the menu and
-# its footer), so that screen gets no buttons and the hosts show their typed answer.
-_FREE_TEXT_ROWS = frozenset({"Type something else", "Type something.", "Chat about this"})
+# and "Type something." then "Chat about this" (2.1.330, claude_code_896_herdr_*.txt). They open a
+# text box or a chat instead of answering, so they get no button; the typed answer covers them.
+# Sending such a row's number does not open the text box: live on 2.1.358, "3" + Enter on the
+# 2.1.351 menu was recorded as the answer "3". With the cursor on one of them its text box may
+# have the focus, where a number is typed as text
+# (claude_code_896_herdr_named_session_focus_type_something.txt keeps the menu and its footer),
+# so that screen gets no buttons at all and the hosts show their typed answer.
+_CHAT_ROW = "Chat about this"
+_TYPE_ROWS = frozenset({"Type something else", "Type something."})
+_FREE_TEXT_ROWS = _TYPE_ROWS | {_CHAT_ROW}
 # suggested.maxItems in schemas/actions.schema.json
 MAX_SUGGESTED = 4
 
@@ -98,9 +102,11 @@ def _claude_code_menu(tail: List[str]) -> List[Dict[str, str]]:
     one column gives a list (a numbered description under the last option reads as an option 1
     too), what a number selects is not known, so none is offered. ``_walk`` reads one column.
 
-    Returns ``[]`` when the option numbers are not 1, 2, 3, ... from the top, when there are
-    more than ``MAX_SUGGESTED`` options (a cut list would hide options), and when the cursor is
-    on a free-text row (``_FREE_TEXT_ROWS``). The free-text rows are offered like any option.
+    The trailing free-text rows (``_CHAT_ROW``, then one of ``_TYPE_ROWS``) are removed once
+    each, by their full label: they get no button. Returns ``[]`` when the option numbers are
+    not 1, 2, 3, ... from the top, when more than ``MAX_SUGGESTED`` options remain once those
+    rows are removed (a cut list would hide options), and when the cursor is on a free-text row
+    (``_FREE_TEXT_ROWS``), whose text box may have the focus.
     """
     rows = list(tail)
     while rows and not rows[-1].strip():
@@ -133,7 +139,13 @@ def _claude_code_menu(tail: List[str]) -> List[Dict[str, str]]:
             return []
         raw = found[0]
 
-    if raw is None or len(raw) > MAX_SUGGESTED:
+    if raw is None:
+        return []
+    if raw and raw[-1][1] == _CHAT_ROW:
+        raw.pop()
+    if raw and raw[-1][1] in _TYPE_ROWS:
+        raw.pop()
+    if len(raw) > MAX_SUGGESTED:
         return []
     return [{"label": f"{num}. {text}", "send": num} for num, text, _ in raw]
 

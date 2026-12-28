@@ -153,11 +153,11 @@ test suites in one change.
   indented deeper than that column are descriptions. The number column is the column of the `❯`
   cursor row, which must be one of the options; a menu without a cursor row gives `[]` when more
   than one column reads as a menu (a numbered description can read as an option 1). The recorded
-  free-text rows (`Type something else`, `Type something.`, `Chat about this`) are offered like
-  any option, labelled as rendered: the button sends the row's number and Claude Code opens its
-  own text box or chat. While the cursor is on one of them, its text box may have the focus,
-  where a number is typed as text, so that screen gives `[]` and the page shows its typed answer.
-  A menu with more than 4 options, free-text rows included, gives `[]`, never a cut list. Any other provider, or any other text, gives `[]` and the user types an
+  free-text rows that open a text box or a chat instead of answering (`Chat about this`, then
+  `Type something else` or `Type something.`) are left out once each, by their full label; the
+  typed answer covers them (sending such a row's number submits the number as the answer). While
+  the cursor is on one of them, its text box may have the focus, where a number is typed as text,
+  so that screen gives `[]`. A menu with more than 4 options left gives `[]`, never a cut list. Any other provider, or any other text, gives `[]` and the user types an
   answer; shapes of real providers are added only from recordings. `tail` lines have bidi controls
   (U+202A to U+202E, U+2066 to U+2069), zero-width and other format characters (Unicode category Cf)
   and C1 controls (U+0080 to U+009F) removed, like inbox row text.
