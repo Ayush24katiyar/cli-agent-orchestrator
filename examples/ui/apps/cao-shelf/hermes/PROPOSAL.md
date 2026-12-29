@@ -46,32 +46,32 @@ Schemas: [`shelf-core/schemas/`](../../../../../apps/cao-shelf/shelf-core/schema
 
 ## 1. Feature inventory
 
-| # | Feature | Kiro Crew file:line | Hermes file:line | Gap |
+| # | Feature | Kiro Crew file and symbol | Hermes file and symbol | Gap |
 |---|---------|---------------------|------------------|-----|
-| 1 | Shelf page (tiers, cards, counts) | `ui/src/App.tsx:35-253`, `components/SessionCard.tsx:1-141` | `ui/src/App.tsx:48-294`, `ui/src/components/SessionCard.tsx:1-149` | Parity since PR #2048, except remote control (row 12) and the nav badge (row 10): the tier tag, conductor line, helper chips, terminals table, no-conductor and orphan notes, sections and empty-tier texts (shared `Section`), CAO problem texts (shared `caoProblem`) with the snapshot banner, the Lost contact banner, the three empty states, Clean up stale and the hidden-sessions note. The page reads with `since` and stops while hidden (shared `useShelfCore`). The shared stylesheet is read on `--cs-*` tokens set from the Hermes theme (`ui/src/styles.ts`). Hermes-only: the CAO address and version line. |
-| 2 | Ask conductor | `ui/src/components/AskForm.tsx:1-103` | `ui/src/components/AskForm.tsx:1-103` | Parity since PR #2048: a form opened by Ask, focus in the field, Escape closes it, 8,000 characters, Sent, the outcome on the card, `conflict_changed` with Reload. Both call `Actions.ask` (`cao_shelf/actions.py`). |
-| 3 | Answer terminal | `ui/src/components/AnswerBox.tsx:1-249` | `ui/src/components/AnswerBox.tsx:1-240` | Parity since PR #2048 (the card lists the backend's `asks`, and an error terminal shows `ErrorNeed`). Hermes-only: the prompt is read again every 10 s, suggested answers carry **Sends at once:**, and the typed answer stays next to them. Both call `Actions.answer` (`actions.py`). |
-| 4 | Start session | `ui/src/components/StartDialog.tsx:1-206` | `ui/src/components/StartDialog.tsx:1-204` | Parity since PR #2048 (Provider, profile description, loading and empty profile lists, session-name check, labels, dirty-close guard, refresh after start). No relay option on Hermes. Both call `Actions.start` (`actions.py`). |
-| 5 | Stop / cleanup | `ui/src/components/StopDialog.tsx:1-172` | `ui/src/components/StopDialog.tsx:1-172` | Parity since PR #2048: the list is made in the dialog, nothing ticked at first, Heads up, acknowledgement, results with Done, `plan_expired`, Clean up stale with Select all. Hermes also lists a ticked session the answer leaves out as not confirmed. Both call `Actions.stop_plan`/`stop_execute` (`actions.py`). |
-| 6 | History drawer | `ui/src/components/HistoryDrawer.tsx:1-114` | `ui/src/components/HistoryDrawer.tsx:1-114`; routes `plugin_api.py:258-271`. | Parity (phase 2b). |
-| 7 | All history | `ui/src/components/AllHistory.tsx:1-60` | `ui/src/components/AllHistory.tsx:1-60`; route `plugin_api.py:252-255`. | Parity (phase 2b). |
-| 8 | Settings panel | `ui/src/components/Settings.tsx:1-105` | `ui/src/components/Settings.tsx:1-104`; routes `plugin_api.py:227-243`. | Parity (phase 2b). |
-| 9 | Tier toggles | `ui/src/components/TierToggles.tsx:1-52` | `ui/src/components/TierToggles.tsx:1-46`. | Parity (phase 2b). |
-| 10 | Nav badge | `App.tsx:40,63-66`, `useNavBadge()` | Registered at `ui/src/App.tsx:307-310`, no badge; the count is in the page header (`ui/src/App.tsx:229`). | `SidebarNavContribution` has no badge field (see §4.5). |
-| 11 | Stale dimming | `App.tsx:171-173`, shared `.cs-k-stale` | `ui/src/App.tsx:200`, `ui/src/components/SessionCard.tsx:35-39` (shared `.cs-k-stale`). | Parity. |
-| 12 | Remote control | `agents/cao-remote-control.json`, `Relays` class, `ChatGateway`/`GatewayClient`, `http.py` relay routes | Missing entirely. `plugin_api.py:48-54` imports neither `relays` nor `gateway`. | Largest gap. Dashboard WebSocket transport (§3.2 Option W), not api_server REST. |
-| 13 | Remote-control agent | `agents/cao-remote-control.json:6-11` (5 tools, bash/fs deny) | No agent. | A locked-down profile replaces it (§3.3). |
+| 1 | Shelf page (tiers, cards, counts) | `App` in `ui/src/App.tsx`, `SessionCard` in `components/SessionCard.tsx` | `ShelfPage` in `ui/src/App.tsx`, `SessionCard` in `ui/src/components/SessionCard.tsx` | Parity since PR #2048, except remote control (row 12) and the nav badge (row 10): the tier tag, conductor line, helper chips, terminals table, no-conductor and orphan notes, sections and empty-tier texts (shared `Section`), CAO problem texts (shared `caoProblem`) with the snapshot banner, the Lost contact banner, the three empty states, Clean up stale and the hidden-sessions note. The page reads with `since` and stops while hidden (shared `useShelfCore`). The shared stylesheet is read on `--cs-*` tokens set from the Hermes theme (`ui/src/styles.ts`). Hermes-only: the CAO address and version line. |
+| 2 | Ask conductor | `AskForm` in `ui/src/components/AskForm.tsx` | `AskForm` in `ui/src/components/AskForm.tsx` | Parity since PR #2048: a form opened by Ask, focus in the field, Escape closes it, 8,000 characters, Sent, the outcome on the card, `conflict_changed` with Reload. Both call `Actions.ask` (`cao_shelf/actions.py`). |
+| 3 | Answer terminal | `AnswerBox` and `ErrorNeed` in `ui/src/components/AnswerBox.tsx` | `AnswerBox` and `ErrorNeed` in `ui/src/components/AnswerBox.tsx` | Parity since PR #2048 (the card lists the backend's `asks`, and an error terminal shows `ErrorNeed`). Hermes-only: the prompt is read again every 10 s, suggested answers carry **Sends at once:**, and the typed answer stays next to them. Both call `Actions.answer` (`actions.py`); the Hermes backend turns on the `screen_prompts` host option (`HostOptions`), so it reads prompts with `mode=screen` and offers Claude Code numbered menus as answers, where Kiro Crew keeps `mode=full` and `mock_cli`-only answers. |
+| 4 | Start session | `StartDialog` in `ui/src/components/StartDialog.tsx` | `StartDialog` in `ui/src/components/StartDialog.tsx` | Parity since PR #2048 (Provider, profile description, loading and empty profile lists, session-name check, labels, dirty-close guard, refresh after start). No relay option on Hermes. Both call `Actions.start` (`actions.py`); the Hermes backend turns on the `start_wait_from_cao` and `start_error_reasons` host options (CAO's start bound with the profile's own `provider_init_timeout`, `still_starting`, a reason per refusal), where Kiro Crew keeps the 30 s wait and one message. |
+| 5 | Stop / cleanup | `StopDialog` in `ui/src/components/StopDialog.tsx` | `StopDialog` in `ui/src/components/StopDialog.tsx` | Parity since PR #2048: the list is made in the dialog, nothing ticked at first, Heads up, acknowledgement, results with Done, `plan_expired`, Clean up stale with Select all. Hermes also lists a ticked session the answer leaves out as not confirmed. Both call `Actions.stop_plan`/`stop_execute` (`actions.py`). |
+| 6 | History drawer | `HistoryDrawer` in `ui/src/components/HistoryDrawer.tsx` | `HistoryDrawer` in `ui/src/components/HistoryDrawer.tsx`; routes `history` and `history_rows` in `plugin_api.py`. | Parity (phase 2b). |
+| 7 | All history | `AllHistory` in `ui/src/components/AllHistory.tsx` | `AllHistory` in `ui/src/components/AllHistory.tsx`; route `history_all` in `plugin_api.py`. | Parity (phase 2b). |
+| 8 | Settings panel | `Settings` in `ui/src/components/Settings.tsx` | `Settings` in `ui/src/components/Settings.tsx`; routes `config_get` and `config_put` in `plugin_api.py`. | Parity (phase 2b). |
+| 9 | Tier toggles | `TierToggles` in `ui/src/components/TierToggles.tsx` | `TierToggles` in `ui/src/components/TierToggles.tsx`. | Parity (phase 2b). |
+| 10 | Nav badge | `useNavBadge()` in `App` (`App.tsx`) | The sidebar item registered in `register` (`ui/src/App.tsx`), no badge; the count is in the page header of `ShelfPage`. | `SidebarNavContribution` has no badge field (see §4.5). |
+| 11 | Stale dimming | `App` (`App.tsx`), shared `.cs-k-stale` | `ShelfPage` in `ui/src/App.tsx`, `SessionCard` in `ui/src/components/SessionCard.tsx` (shared `.cs-k-stale`). | Parity. |
+| 12 | Remote control | `agents/cao-remote-control.json`, `Relays` class, `ChatGateway`/`GatewayClient`, `http.py` relay routes | Missing entirely. `plugin_api.py` imports neither `relays` nor `gateway`. | Largest gap. Dashboard WebSocket transport (§3.2 Option W), not api_server REST. |
+| 13 | Remote-control agent | `agents/cao-remote-control.json`, its `tools` (5 tools, bash/fs deny) | No agent. | A locked-down profile replaces it (§3.3). |
 | 14 | Relay risk disclosure | `RISK`/`RISK_DETAIL` in `relays.py` | Missing. | Host-specific text: Kiro Crew keeps its `RISK`/`RISK_DETAIL`; Hermes gets its own `HERMES_RISK`/`HERMES_RISK_DETAIL` (§3.7). |
 | 15 | Relay state machine | `Relays` class in `relays.py` | Missing. | shelf-core owns the machine. See §2.4. |
-| 16 | Proxy signature auth | `auth.py:77-127`, `http.py:279-302` | Hermes `auth_middleware` (`plugin_api.py:1-17` docstring). | No gap: host-provided auth. |
-| 17 | Body checks | `http.py:283-319` | `plugin_api.py:157-199` | Parity. Same 64 KiB limit. |
+| 16 | Proxy signature auth | `ProxyVerifier` in `auth.py`, `Handler._serve` in `http.py` | Hermes `auth_middleware` (the `plugin_api.py` module docstring). | No gap: host-provided auth. |
+| 17 | Body checks | `Handler._serve` in `http.py` | `_read_capped` and `_body` in `plugin_api.py` | Parity. Same 64 KiB limit. |
 | 18 | Manifest | `app.json` (25 lines) | `plugin.yaml` (5 lines), `manifest.json` (10 lines) | Different host mechanisms; no gap. |
 | 19 | Installer | `install.sh` (531 lines) | Missing. Manual symlinks only. | See §5. |
 | 20 | Uninstall | `install.sh --uninstall` | Manual. | See §5. |
 | 21 | Unit tests | `kiro-crew/tests/` (8 files, 60+ tests) | `hermes/tests/` (3 Python files; page tests in `hermes/tests/page/`) | Missing relay tests. |
 | 22 | E2E tests | `kiro-crew/e2e/` (14 Playwright journeys) | Missing. | See §6. |
 | 23 | Data files | `data/{config,ledger,relays}.json` | `plugin-data/cao-shelf/{config,ledger}.json` | `relays.json` follows relay work. |
-| 24 | Live region | `App.tsx:244-246` | `ui/src/App.tsx:255-258`. | Parity. |
+| 24 | Live region | the `live-region` status in `App` (`App.tsx`) | the `live-region` status in `ShelfPage` (`ui/src/App.tsx`). | Parity. |
 
 ---
 
@@ -81,38 +81,39 @@ Schemas: [`shelf-core/schemas/`](../../../../../apps/cao-shelf/shelf-core/schema
 
 | Hermes route | shelf-core call | Hermes proof |
 |---|---|---|
-| GET `/shelf` | `Poller.shelf(since)` | `plugin_api.py:213-216` |
-| GET `/status` | `Poller.status()` | `plugin_api.py:219-224` |
-| GET `/config` | `ConfigStore.get()` | `plugin_api.py:227-230` |
-| PUT `/config` | `ConfigStore.update(body)` | `plugin_api.py:233-243` |
-| GET `/profiles` | `Actions.profiles()` | `plugin_api.py:246-249` |
-| GET `/history` | `Poller.history_all()` | `plugin_api.py:252-255` (phase 2b) |
-| GET `/sessions/{name}/history` | `Poller.history(name)` | `plugin_api.py:258-263` |
-| GET `/sessions/{name}/history/{id}/rows` | `Poller.history_rows(name, tid)` | `plugin_api.py:266-271` (phase 2b) |
-| GET `/terminals/{id}/prompt` | `Actions.prompt(tid)` | `plugin_api.py:274-277` |
-| POST `/sessions/{name}/ask` | `Actions.ask(name, body)` | `plugin_api.py:280-282` |
-| POST `/terminals/{id}/answer` | `Actions.answer(tid, body)` | `plugin_api.py:285-287` |
-| POST `/sessions` | `Actions.start(body)` | `plugin_api.py:290-292` |
-| POST `/stop/plan` | `Actions.stop_plan(body)` | `plugin_api.py:295-297` |
-| POST `/stop/execute` | `Actions.stop_execute(body)` | `plugin_api.py:300-302` |
+| GET `/shelf` | `Poller.shelf(since)` | `shelf` in `plugin_api.py` |
+| GET `/status` | `Poller.status()` | `status` in `plugin_api.py` |
+| GET `/config` | `ConfigStore.get()` | `config_get` in `plugin_api.py` |
+| PUT `/config` | `ConfigStore.update(body)` | `config_put` and `_config_update` in `plugin_api.py` |
+| GET `/profiles` | `Actions.profiles()` | `profiles` in `plugin_api.py` |
+| GET `/profiles/{name}/start-timeout` (Hermes only) | `Actions.profile_start_timeout(name)` | `profile_start_timeout` in `plugin_api.py` |
+| GET `/history` | `Poller.history_all()` | `history_all` in `plugin_api.py` (phase 2b) |
+| GET `/sessions/{name}/history` | `Poller.history(name)` | `history` in `plugin_api.py` |
+| GET `/sessions/{name}/history/{id}/rows` | `Poller.history_rows(name, tid)` | `history_rows` in `plugin_api.py` (phase 2b) |
+| GET `/terminals/{id}/prompt` | `Actions.prompt(tid)` | `prompt` in `plugin_api.py` |
+| POST `/sessions/{name}/ask` | `Actions.ask(name, body)` | `ask` in `plugin_api.py` |
+| POST `/terminals/{id}/answer` | `Actions.answer(tid, body)` | `answer` in `plugin_api.py` |
+| POST `/sessions` | `Actions.start(body)` | `start` in `plugin_api.py` |
+| POST `/stop/plan` | `Actions.stop_plan(body)` | `stop_plan` in `plugin_api.py` |
+| POST `/stop/execute` | `Actions.stop_execute(body)` | `stop_execute` in `plugin_api.py` |
 
 ### 2.2 Routes to add
 
 | Route | shelf-core handler | Lines to add |
 |---|---|---|
-| GET `/history` | `Poller.history_all()` (`http.py:140-141`) | done in phase 2b |
-| GET `/sessions/{name}/history/{id}/rows` | `Poller.history_rows()` (`http.py:134-137`) | done in phase 2b |
-| GET `/relays` | `Relays.list()` (`http.py:172-173`) | ~3 |
-| POST `/relays` | `Relays.create(body)` (`http.py:176-177`) | ~4 |
-| POST `/relays/{id}/end` | `Relays.end(rid, body)` (`http.py:180-181`) | ~4 |
-| POST `/relays/{id}/takeover` | `Relays.takeover(rid, body)` (`http.py:184-185`) | ~4 |
+| GET `/history` | `Poller.history_all()` (`_h_history_all` in `http.py`) | done in phase 2b |
+| GET `/sessions/{name}/history/{id}/rows` | `Poller.history_rows()` (`_h_history_rows` in `http.py`) | done in phase 2b |
+| GET `/relays` | `Relays.list()` (`_h_relays` in `http.py`) | ~3 |
+| POST `/relays` | `Relays.create(body)` (`_h_relay_create` in `http.py`) | ~4 |
+| POST `/relays/{id}/end` | `Relays.end(rid, body)` (`_h_relay_end` in `http.py`) | ~4 |
+| POST `/relays/{id}/takeover` | `Relays.takeover(rid, body)` (`_h_relay_takeover` in `http.py`) | ~4 |
 
 ### 2.3 Duplicated logic in `plugin_api.py`
 
-The only candidate for extraction is the config-update sequence (`plugin_api.py:233-238` vs.
-`http.py:123-127`): update config, set ledger flag, wake poller. Three lines. The body checks
-differ because FastAPI is async (`plugin_api.py:161-199`) and the shelf-core HTTP server is
-sync (`http.py:314-319`).
+The only candidate for extraction is the config-update sequence (`_config_update` in `plugin_api.py` vs.
+`_h_config_put` in `http.py`): update config, set ledger flag, wake poller. Three lines. The body checks
+differ because FastAPI is async (`_read_capped` and `_body` in `plugin_api.py`) and the shelf-core HTTP server is
+sync (`Handler._serve` in `http.py`).
 
 ### 2.4 shelf-core changes
 
