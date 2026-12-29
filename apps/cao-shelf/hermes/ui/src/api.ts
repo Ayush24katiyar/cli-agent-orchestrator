@@ -52,8 +52,12 @@ export const START_TIMEOUT_MARGIN_SECONDS = 15
 type ProfilesWithStart = Profiles & { start_timeout_seconds?: unknown }
 
 /** The `timeoutMs` for a Start that the backend waits `seconds` for. */
+function isSeconds(seconds: unknown): seconds is number {
+  return typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0
+}
+
 export function startTimeoutMs(seconds: unknown): number {
-  const s = typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0 ? seconds : START_TIMEOUT_FALLBACK_SECONDS
+  const s = isSeconds(seconds) ? seconds : START_TIMEOUT_FALLBACK_SECONDS
   return Math.round((s + START_TIMEOUT_MARGIN_SECONDS) * 1000)
 }
 
@@ -108,8 +112,17 @@ export function makeApi(rest: PluginRest): ShelfApi {
         if (r && r.start_timeout_seconds !== undefined) startSeconds = r.start_timeout_seconds
         return r
       }),
-    // only the Start waits past the host's default: CAO answers it after the CLI is ready
-    start: (body: StartRequest) => call<StartResponse>(rest, '/sessions', { method: 'POST', body, timeoutMs: startTimeoutMs(startSeconds) }),
+    // only the Start waits past the host's default: CAO answers it after the CLI is ready. A profile
+    // can set its own provider_init_timeout above CAO's, so its wait is asked for first; when that
+    // read fails, the /profiles wait stands.
+    start: async (body: StartRequest) => {
+      const own = await call<{ start_timeout_seconds?: unknown }>(rest, `/profiles/${enc(body.agent_profile)}/start-timeout`).then(
+        r => r?.start_timeout_seconds,
+        () => undefined,
+      )
+      const timeoutMs = isSeconds(own) ? Math.max(startTimeoutMs(startSeconds), startTimeoutMs(own)) : startTimeoutMs(startSeconds)
+      return call<StartResponse>(rest, '/sessions', { method: 'POST', body, timeoutMs })
+    },
     stopPlan: (body: StopPlanRequest) => call<StopPlan>(rest, '/stop/plan', { method: 'POST', body }),
     stopExecute: (body: StopExecuteRequest) => call<StopExecuteResponse>(rest, '/stop/execute', { method: 'POST', body }),
     getConfig: () => call<Config>(rest, '/config'),

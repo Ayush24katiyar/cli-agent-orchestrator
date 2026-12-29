@@ -322,6 +322,21 @@ test('start: the Start waits the backend Start time plus 15 s, and only the Star
   assert.deepEqual(calls.filter(c => c.path !== '/sessions').map(c => c.timeoutMs).filter(t => t !== undefined), [])
 })
 
+test("start: a profile with its own longer provider_init_timeout gets that profile's wait", async () => {
+  // Copilot on #2048: CAO waits max(server, profile) provider_init_timeout for an installed profile
+  await mount({
+    'GET /shelf': () => shelf(UP, []),
+    'GET /profiles': () => ({ profiles: [{ name: 'dev' }], start_timeout_seconds: 445 }),
+    'GET /profiles/dev/start-timeout': () => ({ start_timeout_seconds: 975 }),
+    'POST /sessions': () => ({ session: 's1', conductor_id: 'c1' })
+  })
+  await click(button('Start session'))
+  await type(field('Working directory (required)'), '/tmp/x')
+  await click(button('Start'))
+  assert.deepEqual(calls.filter(c => c.path.startsWith('/profiles/')).map(c => c.path), ['/profiles/dev/start-timeout'])
+  assert.equal(sent('/sessions')[0].timeoutMs, (975 + 15) * 1000)
+})
+
 test('start: a backend without start_timeout_seconds gets the fallback wait', async () => {
   await mount({
     'GET /shelf': () => shelf(UP, []),

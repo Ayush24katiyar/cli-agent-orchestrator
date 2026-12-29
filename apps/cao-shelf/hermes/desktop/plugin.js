@@ -228,8 +228,11 @@ function Section({ title, count, empty, children }) {
 }
 const START_TIMEOUT_FALLBACK_SECONDS = 445;
 const START_TIMEOUT_MARGIN_SECONDS = 15;
+function isSeconds(seconds) {
+  return typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0;
+}
 function startTimeoutMs(seconds) {
-  const s = typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0 ? seconds : START_TIMEOUT_FALLBACK_SECONDS;
+  const s = isSeconds(seconds) ? seconds : START_TIMEOUT_FALLBACK_SECONDS;
   return Math.round((s + START_TIMEOUT_MARGIN_SECONDS) * 1e3);
 }
 function toShelfError(e) {
@@ -277,8 +280,17 @@ function makeApi(rest) {
       if (r && r.start_timeout_seconds !== void 0) startSeconds = r.start_timeout_seconds;
       return r;
     }),
-    // only the Start waits past the host's default: CAO answers it after the CLI is ready
-    start: (body) => call(rest, "/sessions", { method: "POST", body, timeoutMs: startTimeoutMs(startSeconds) }),
+    // only the Start waits past the host's default: CAO answers it after the CLI is ready. A profile
+    // can set its own provider_init_timeout above CAO's, so its wait is asked for first; when that
+    // read fails, the /profiles wait stands.
+    start: async (body) => {
+      const own = await call(rest, `/profiles/${enc(body.agent_profile)}/start-timeout`).then(
+        (r) => r?.start_timeout_seconds,
+        () => void 0
+      );
+      const timeoutMs = isSeconds(own) ? Math.max(startTimeoutMs(startSeconds), startTimeoutMs(own)) : startTimeoutMs(startSeconds);
+      return call(rest, "/sessions", { method: "POST", body, timeoutMs });
+    },
     stopPlan: (body) => call(rest, "/stop/plan", { method: "POST", body }),
     stopExecute: (body) => call(rest, "/stop/execute", { method: "POST", body }),
     getConfig: () => call(rest, "/config"),
