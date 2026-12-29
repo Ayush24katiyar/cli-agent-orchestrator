@@ -333,11 +333,13 @@ second session).
 
 CAO answers a Start only once the CLI is ready, which can take minutes. **Start** reads
 **Starting...** until then. The page waits as long as the backend does plus 15 s, in place of
-the Hermes default of 30 s: `start_timeout_seconds` from `GET /api/plugins/cao-shelf/profiles`
-(445 s at CAO's default `provider_init_timeout` of 60 s), or, when the chosen profile sets its
-own larger `provider_init_timeout`, the longer wait that
-`GET /api/plugins/cao-shelf/profiles/{name}/start-timeout` says (the page asks it just before
-the Start). Only the Start waits longer; every other request keeps the Hermes default.
+the Hermes default of 30 s: right before each Start the page asks
+`GET /api/plugins/cao-shelf/profiles/{name}/start-timeout?idempotency_key=...`, which answers CAO's
+own allowance for that profile plus 15 s (445 s at CAO's default `provider_init_timeout` of 60 s;
+CAO releases after 2.7.0 report it, an older CAO gets a fixed 445 s), and the backend's Start with
+that key waits exactly that, while the page waits 15 s more. If the lookup fails, the Start is not
+sent and the dialog shows the error. Only the Start waits longer; every other request keeps the
+Hermes default.
 
 The long Start wait, the reasons below, the `mode=screen` prompt read and the Claude Code menu
 answers are options of the shared backend that this plugin turns on (`HostOptions` in

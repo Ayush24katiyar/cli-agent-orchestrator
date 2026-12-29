@@ -154,11 +154,13 @@ socket use an in-process fake CAO (`tests/cao_shelf_support.py`).
   `[A-Za-z0-9._:/-]`). When set, the backend sends it as the `model` query parameter to
   CAO's `POST /sessions`. Send `null` or leave the field out for no model override; an empty
   string is refused.
-* A Start waits 30 s for CAO. With the `start_wait_from_cao` option (Hermes) it waits as long
-  as CAO's own bound for a successful start, from the larger of the `provider_init_timeout`
-  CAO's `GET /health` reports and the started profile's own (`start_timeout_seconds` in
-  `cao_shelf/actions.py`): 445 s at CAO's default of 60 s. `GET /api/profiles` then returns
-  the server-wide value as `start_timeout_seconds`. If that runs out, the answer is
+* A Start waits 30 s for CAO. With the `start_wait_from_cao` option (Hermes) it waits CAO's
+  own allowance for the started profile (`start_allowance_seconds` from CAO's
+  `GET /agents/profiles/{name}/start-allowance`, in CAO releases after 2.7.0) plus 15 s:
+  445 s at CAO's default `provider_init_timeout` of 60 s. A CAO that does not report it gets
+  the fixed `FALLBACK_START_ALLOWANCE` (430 s) plus 15 s; an allowance that cannot be read
+  is an error and the Start is not sent. `GET /api/profiles` then returns the server-wide
+  value as `start_timeout_seconds`. If that runs out, the answer is
   `504 cao_timeout` with `retryable` false and `detail.reason` `still_starting`: CAO may
   still be starting the session. A provider that ran out of its own start time is
   `detail.reason` `provider_not_ready` (with `start_error_reasons`). See

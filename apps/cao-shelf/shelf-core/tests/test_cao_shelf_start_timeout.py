@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import pytest
-from cao_shelf.actions import HERMES_OPTIONS, START_SETUP_MARGIN, start_timeout_seconds
+from cao_shelf.actions import HERMES_OPTIONS
 from cao_shelf.errors import ShelfError
 from cao_shelf_support import ActionsRig, validate
 
@@ -68,50 +68,21 @@ def _start_error(rig: ActionsRig, provider: Optional[str] = None) -> ShelfError:
     return exc.value
 
 
-# ------------------------------------------------------------------------------ the derivation
-@pytest.mark.parametrize(
-    "init_timeout, expected",
-    [
-        (None, 445),  # an older CAO: its default 60 s
-        (60, 445),  # Antigravity 10 + 2 x 180 = 370 > Kiro v3 4 x 60 = 240
-        (30, 445),  # the floors still set it
-        (90, 445),  # 4 x 90 = 360 < 370
-        (120, 555),  # 4 x 120 = 480 > 10 + 2 x 180 and 120 + 2 x 120
-        (180, 795),
-        (600, 2475),
-    ],
-)
-def test_start_timeout_outlasts_caos_own_bound(init_timeout: Optional[int], expected: int) -> None:
-    assert start_timeout_seconds(init_timeout) == expected
-    t = init_timeout or 60
-    # CAO's init_allowance for the same T (utils/init_allowance.py), plus this app's margin
-    cao_bound = max(4 * t, 10 + 2 * max(180, t), t + 2 * max(120, t)) + 60
-    assert expected == cao_bound + START_SETUP_MARGIN
-    assert expected > 2 * t + 60  # more than a Kiro v1/v2 start, the case that was reported
-
-
-def test_start_timeout_matches_caos_init_allowance() -> None:
-    """The Shelf copies CAO's bound; when CAO is importable, they must agree."""
-    allowance = pytest.importorskip("cli_agent_orchestrator.utils.init_allowance")
-    for t in (1, 30, 60, 90, 120, 180, 600):
-        settings = {"provider_init_timeout": t}
-        assert start_timeout_seconds(t) == allowance.init_allowance(None, settings) + 15
-
-
 # ------------------------------------------------------------------- from CAO's /health, reused
 def test_health_value_sets_the_start_wait(tmp_path: Path) -> None:
+    rig = _rig(tmp_path, {"provider_init_timeout": 120, "start_allowance_seconds": 540})
+    assert rig.poller.start_allowance() == 540
+    assert rig.actions.start_timeout() == 555
+
+
+def test_older_cao_without_the_field_gets_the_fallback(tmp_path: Path) -> None:
     rig = _rig(tmp_path, {"provider_init_timeout": 120})
-    assert rig.poller.provider_init_timeout() == 120
+    assert rig.poller.start_allowance() is None
     health_reads = sum(1 for m, p, _ in rig.cao.calls if m == "GET" and p == "/health")
-    assert _start_timeouts(rig) == [555.0]
+    assert _start_timeouts(rig) == [445.0]
     # the Start asked CAO nothing more than the session create
     assert sum(1 for m, p, _ in rig.cao.calls if m == "GET" and p == "/health") == health_reads
-
-
-def test_older_cao_without_the_field_gets_the_default(tmp_path: Path) -> None:
-    rig = _rig(tmp_path)
-    assert rig.poller.provider_init_timeout() is None
-    assert _start_timeouts(rig) == [445.0]
+    assert [p for m, p, _ in rig.cao.calls if p.startswith("/agents/profiles/")] == []
 
 
 @pytest.mark.parametrize("raw", [True, "60", 0, -5, 60.5, 86401, None, [60]])
@@ -122,12 +93,12 @@ def test_a_bad_health_value_is_not_believed(tmp_path: Path, raw: Any) -> None:
 
 
 def test_profiles_reply_says_the_start_wait(tmp_path: Path) -> None:
-    rig = _rig(tmp_path, {"provider_init_timeout": 180})
+    rig = _rig(tmp_path, {"provider_init_timeout": 180, "start_allowance_seconds": 780})
     first = rig.actions.profiles()
     assert first["start_timeout_seconds"] == 795
     validate("actions.schema.json", first, "Profiles")
     # the profile list is cached; the wait follows CAO's latest health read
-    rig.poller._st.init_timeout = 120
+    rig.poller._st.start_allowance = 540
     again = rig.actions.profiles()
     assert again["start_timeout_seconds"] == 555
     assert again["profiles"] == first["profiles"]
@@ -179,7 +150,7 @@ def _real_writer(rig: ActionsRig, port: int) -> None:
     rig.actions._factory = lambda url, obs: CaoWriter(
         f"http://127.0.0.1:{port}", observer=obs, connect_timeout_not_sent=True
     )
-    rig.actions.start_timeout = lambda *_: 0.3  # type: ignore[method-assign]
+    rig.actions._start_wait = lambda *_: 0.3  # type: ignore[assignment,method-assign,return-value]
 
 
 def test_a_read_timeout_on_a_real_socket_is_still_starting(tmp_path: Path) -> None:

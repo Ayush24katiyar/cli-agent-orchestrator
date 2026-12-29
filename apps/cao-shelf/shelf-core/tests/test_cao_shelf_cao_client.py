@@ -117,7 +117,7 @@ def test_client_has_no_write_methods() -> None:
         "inbox_messages",
         "list_profiles",
         "list_sessions",
-        "profile_init_timeout",
+        "profile_allowance",
     ]
     for name in public:
         assert not set(name.split("_")) & set(WRITE_WORDS), name

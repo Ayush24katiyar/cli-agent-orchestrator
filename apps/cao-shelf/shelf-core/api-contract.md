@@ -220,27 +220,36 @@ for CAO to answer `POST /sessions`; if that runs out, the answer is the plain `5
 (retryable) of any other read. What follows is the behaviour with the option (Hermes).
 
 CAO answers `POST /sessions` only once the provider's CLI is ready, and some providers wait much
-longer than `provider_init_timeout` (T): a Kiro v3 start can take up to 4T plus about 35 s,
-Antigravity and Qwen Code wait up to 10 + 2 × max(180, T) s, Kimi up to T + 2 × max(120, T) s and
-MiniMax Code up to T + max(120, T) s. The backend waits for CAO's own bound for a successful start
-(`init_allowance` in CAO's `utils/init_allowance.py`):
-`max(4T, 10 + 2 max(180, T), T + 2 max(120, T)) + 60`, plus 15 s for what comes before the
-provider starts (Kiro's capability probe, the terminal). T is resolved as CAO resolves it
-(`resolve_init_timeout`): the larger of the server's `provider_init_timeout`, from CAO's
-`GET /health`, which the poller already reads (at start, after an outage and every 5 minutes),
-and the started profile's own `provider_init_timeout`, read from `GET /agents/profiles/{name}`
-just before the Start (5 s read wait). A CAO whose `/health` does not report it counts as its
-default, 60 s; a profile that cannot be read, or sets none, adds nothing. At T = 60 s the wait is
-**445 s**; at T = 120 s it is 555 s; a profile with its own 300 s waits 1275 s.
+longer than `provider_init_timeout` (T): a Kiro v3 start can take about 4T, Antigravity more than
+six minutes at the default T. CAO owns that bound: it reports the allowance its own clients wait
+for `POST /sessions` (`init_allowance` in CAO's `utils/init_allowance.py`) as
+`start_allowance_seconds`, on `GET /health` for a start without a profile override and on
+`GET /agents/profiles/{name}/start-allowance` for one profile, with the profile's own
+`provider_init_timeout` counted (CAO releases after 2.7.0). The backend copies no part of the
+formula: a Start waits CAO's allowance for the started profile, read just before the Start (5 s
+read wait), plus 15 s of its own for the request on its way. At CAO's default T of 60 s the
+allowance is 430 s and the wait **445 s**; a profile with its own 300 s waits 1275 s.
 
-`GET /api/profiles` returns the server-wide number (no profile's own) as `start_timeout_seconds`,
-so a page whose host cuts requests short can wait longer than the backend for a Start. The Hermes
-host also has `GET /api/profiles/{name}/start-timeout`, `{"start_timeout_seconds": N}` with that
-profile's own value counted (a name of 1 to 200 characters without control characters, else
-`400 invalid_request`); the Hermes page asks it before each Start and waits the larger of the two
-plus 15 s. The `/profiles` field is declared under `patternProperties` in the schema, not
-`properties`, so it is not in the generated `shelf-core/ui/types.ts`, an input of the committed
-Kiro Crew bundle; it is validated the same way.
+A CAO whose `/health` does not say `start_allowance_seconds` (2.7.0 or earlier, or before the
+poller's first health read; it reads `/health` at start, after an outage and every 5 minutes) has
+no per-profile route either. The backend then waits a fixed fallback, `FALLBACK_START_ALLOWANCE`
+(430 s) plus 15 s, whatever T that CAO runs with: upgrade CAO for a longer `provider_init_timeout`
+or a profile with its own. When CAO's allowance for the profile cannot be read (CAO did not answer
+in time, refused the read, or answered without a number), the Start is not sent: the answer is
+that error (a transport error stays retryable, never `still_starting`), never the server-wide wait.
+
+`GET /api/profiles` returns the server-wide wait (no profile's own) as `start_timeout_seconds`. The
+Hermes host also has `GET /api/profiles/{name}/start-timeout?idempotency_key=K`,
+`{"start_timeout_seconds": N}` for that profile (a name of 1 to 200 characters without control
+characters, and an optional key of the Start's `idempotency_key` pattern, else
+`400 invalid_request`; CAO's error when its allowance cannot be read). The Hermes page asks it
+right before each Start with the dialog's key, and waits N + 15 s; the Start with that key and
+profile waits exactly N (the backend keeps the reported N for 10 minutes, 100 keys at most), so
+the page never gives up while the backend still waits for CAO. When the lookup fails, the page
+does not send the Start and shows the error in the Start dialog, where Start can be pressed again.
+A Start whose key was not looked up reads CAO's allowance itself. The `/profiles` field is declared
+under `patternProperties` in the schema, not `properties`, so it is not in the generated
+`shelf-core/ui/types.ts`, an input of the committed Kiro Crew bundle; it is validated the same way.
 
 If the wait still runs out, CAO may still be starting the session: the answer is `504
 cao_timeout` with `retryable` false and `detail.reason` `still_starting`. Nothing is remembered for
@@ -256,7 +265,7 @@ all on.
 
 | Option | Where | Off (Kiro Crew) | On (Hermes) |
 |---|---|---|---|
-| `start_wait_from_cao` | `HostOptions` in `cao_shelf/actions.py` | A Start waits 30 s; a timeout is the retryable `cao_timeout`; `/profiles` has no `start_timeout_seconds` | [Start wait](#start-wait): CAO's bound with the profile's own `provider_init_timeout`, `still_starting`, `start_timeout_seconds` |
+| `start_wait_from_cao` | `HostOptions` in `cao_shelf/actions.py` | A Start waits 30 s and never asks CAO for an allowance; a timeout is the retryable `cao_timeout`; `/profiles` has no `start_timeout_seconds` | [Start wait](#start-wait): CAO's own `start_allowance_seconds` for the profile plus 15 s, `still_starting`, `start_timeout_seconds` |
 | `start_error_reasons` | `HostOptions` | A refused Start is `cao_error` with `detail.cao_status` only and one fixed message naming the usual causes | `detail.reason` and a fixed message per cause (see [Status codes](#status-codes)) |
 | `screen_prompts` | `HostOptions` | Prompts read with `mode=full`; quick answers only for the `mock_cli` approval line | `mode=screen` with the `mode=full` fallback; Claude Code numbered menus as quick answers |
 | `revision_base` | `Poller` | Revisions count from 1 | `restart_revision_base()`: from the clock in hundredths of a second, so a restart never reuses a revision |

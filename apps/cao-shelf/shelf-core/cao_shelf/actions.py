@@ -125,54 +125,19 @@ START_RESULT_SECONDS = 600.0  # a retry inside this time gets the first launch's
 MAX_START_RESULTS = 100
 ASK_DELIVERY_ROWS = 20
 START_READ_TIMEOUT = 30.0  # a Start's read wait when the host leaves ``start_wait_from_cao`` off
-PROFILE_READ_TIMEOUT = 5.0  # reading one profile's provider_init_timeout before a Start
+START_ALLOWANCE_READ_TIMEOUT = 5.0  # reading CAO's start allowance for one profile
 MAX_ENCODED_QUERY = 12000
 WORKING_STATUSES = ("processing", "waiting_user_answer")
 
-# How long the Shelf waits for CAO to answer a Start. The terms are CAO's own bound for a
-# successful ``POST /sessions`` (src/cli_agent_orchestrator/utils/init_allowance.py, which CAO's
-# clients use to size the same wait); T is CAO's ``provider_init_timeout``.
-DEFAULT_PROVIDER_INIT_TIMEOUT = 60  # CAO's default (services/settings_service.py)
-_INIT_PHASES = 4  # init_allowance._INIT_PHASES: Kiro v3 waits up to 4T + about 35 s
-_ANTIGRAVITY_SHELL_WAIT = 10  # providers/antigravity_cli.py SHELL_WAIT_TIMEOUT_S
-_ANTIGRAVITY_READY_FLOOR = 180  # providers/antigravity_cli.py READY_TIMEOUT_FLOOR_S
-_KIMI_READY_FLOOR = 120  # providers/kimi_cli.py READY_TIMEOUT_FLOOR_S
-_CAO_CONFIRM_ALLOWANCE = 60  # init_allowance._DELIVERY_CONFIRM_ALLOWANCE
-START_SETUP_MARGIN = 15  # this app's own: Kiro's capability probe (5 s), terminal setup
-
-
-def start_timeout_seconds(provider_init_timeout: Optional[int]) -> int:
-    """Seconds the Shelf waits for CAO to answer ``POST /sessions``.
-
-    It must outlast CAO's own start limit, or the Shelf reports a timeout while CAO is still
-    starting the session. A provider's start is not one wait of T (``provider_init_timeout``):
-
-    * Kiro v3 (``kiro_cli.initialize``): the shell wait, the ``/mcp`` reopen loop, the prompt wait
-      and the final wait, each up to T, plus about 35 s of fixed waits and pane reads: 4T + 35 s.
-      Claude Code (shell, startup prompts, readiness) and Codex are up to 3T.
-    * Antigravity: a 10 s shell wait, then a dialog phase and a readiness phase each capped at
-      ``max(180, T)`` (``READY_TIMEOUT_FLOOR_S``): 370 s at T = 60. Qwen Code has the same shape
-      (``SHELL_WAIT_TIMEOUT_S`` 10, ``READY_TIMEOUT_S`` 180).
-    * Kimi: a shell wait of T, then two phases each capped at ``max(120, T)``: 300 s at T = 60.
-    * MiniMax Code: a shell wait of T, then one readiness phase capped at ``max(120, T)``, inside
-      Kimi's bound.
-    * Copilot (a shell wait of up to 2T, a 10 s trust wait, a 60 s readiness loop), Hermes and
-      OpenCode (T + 120 s), and Cursor, Grok, OMP and Vibe (at most 2T) are inside these bounds.
-
-    So the bound is ``max(4T, 10 + 2 max(180, T), T + 2 max(120, T))``, plus CAO's 60 s for
-    confirming a first message, plus ``START_SETUP_MARGIN`` for what comes before the provider
-    starts (Kiro's 5 s capability probe, the terminal itself). That is 445 s at CAO's default T of
-    60 s. When /health does not report T (an older CAO), the default is used. T is the larger of
-    the server's value and the started profile's own ``provider_init_timeout``, as CAO resolves it
-    (``utils/init_allowance.resolve_init_timeout``); ``Actions.start_timeout`` passes that T.
-    """
-    t = provider_init_timeout if provider_init_timeout else DEFAULT_PROVIDER_INIT_TIMEOUT
-    bound = max(
-        _INIT_PHASES * t,
-        _ANTIGRAVITY_SHELL_WAIT + 2 * max(_ANTIGRAVITY_READY_FLOOR, t),
-        t + 2 * max(_KIMI_READY_FLOOR, t),
-    )
-    return bound + _CAO_CONFIRM_ALLOWANCE + START_SETUP_MARGIN
+# How long the Shelf waits for CAO to answer a Start (host option ``start_wait_from_cao``). CAO
+# owns the bound: it reports the allowance its own clients wait for ``POST /sessions``
+# (src/cli_agent_orchestrator/utils/init_allowance.py) as ``start_allowance_seconds``, on
+# ``GET /health`` for no profile and on ``GET /agents/profiles/{name}/start-allowance`` for one
+# (CAO releases after 2.7.0). The Shelf adds only ``START_SETUP_MARGIN``.
+FALLBACK_START_ALLOWANCE = 430  # a CAO that does not report it (2.7.0 or earlier); fixed
+START_SETUP_MARGIN = 15  # this app's own margin for the request on its way to CAO and back
+START_WAIT_SECONDS = 600.0  # how long the wait reported for a dialog's key stays its Start's
+MAX_START_WAITS = 100
 
 
 _STILL_STARTING_MESSAGE = (
@@ -518,10 +483,11 @@ class HostOptions:
     """Behaviours a host turns on. Every one is off by default, which is how the Kiro Crew host
     has always behaved; the Hermes host turns them all on (``HERMES_OPTIONS``).
 
-    ``start_wait_from_cao``: a Start waits as long as CAO may take (``start_timeout_seconds`` from
-    /health's ``provider_init_timeout`` and the profile's own), says ``still_starting`` (not
-    retryable) when that runs out, and ``/profiles`` says ``start_timeout_seconds``. Off: a Start
-    waits ``START_READ_TIMEOUT`` and a timeout is the plain retryable ``cao_timeout``.
+    ``start_wait_from_cao``: a Start waits as long as CAO says its own clients wait (CAO's
+    ``start_allowance_seconds`` for the profile, plus ``START_SETUP_MARGIN``), says
+    ``still_starting`` (not retryable) when that runs out, and ``/profiles`` says
+    ``start_timeout_seconds``. Off: a Start waits ``START_READ_TIMEOUT``, never asks CAO for an
+    allowance, and a timeout is the plain retryable ``cao_timeout``.
 
     ``start_error_reasons``: a refused Start is classified (``detail.reason`` and a fixed message
     per cause, ``_classify_start_error``). Off: one fixed message and ``detail.cao_status`` only.
@@ -557,6 +523,9 @@ class Actions:
         self._factory = writer_factory
         self._clock = clock
         self._started: Dict[Tuple[str, str], Tuple[float, Dict[str, Any]]] = {}
+        # (idempotency key, profile) -> (when, the Start wait reported for it): a Start with that
+        # key waits exactly what its page was told, so the page never gives up first
+        self._start_waits: Dict[Tuple[str, str], Tuple[float, int]] = {}
         self._lock = threading.Lock()
         self._stop_lock = threading.Lock()
         self._plans: Dict[str, _Plan] = {}
@@ -874,32 +843,61 @@ class Actions:
             return {"profiles": rows}
         return {"profiles": rows, "start_timeout_seconds": self.start_timeout()}
 
-    def profile_start_timeout(self, agent_profile: str) -> Dict[str, Any]:
-        """``{"start_timeout_seconds": n}`` for a Start of ``agent_profile``: what a page of a
-        host with ``start_wait_from_cao`` waits for when the profile's own
-        ``provider_init_timeout`` is above the server's (``/profiles`` says the server's)."""
+    def profile_start_timeout(
+        self, agent_profile: str, idempotency_key: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """``{"start_timeout_seconds": n}`` for a Start of ``agent_profile``: how long the Start
+        waits (CAO's allowance for that profile plus ``START_SETUP_MARGIN``). A page asks this
+        right before each Start and waits longer than ``n``. Given the dialog's
+        ``idempotency_key``, the Start with that key waits exactly ``n``. When CAO's allowance
+        cannot be read this raises (the page then does not send the Start); it never answers
+        the server-wide wait for a profile whose own could not be read."""
         if not isinstance(agent_profile, str) or not 1 <= len(agent_profile) <= 200:
             raise ShelfError("invalid_request", "agent_profile must be 1 to 200 characters")
         _text_ok(agent_profile)
-        return {"start_timeout_seconds": self.start_timeout(agent_profile)}
+        if idempotency_key is not None and not (
+            isinstance(idempotency_key, str)
+            and re.fullmatch(IDEMPOTENCY_KEY_PATTERN, idempotency_key)
+        ):
+            raise ShelfError("invalid_request", "idempotency_key is not valid")
+        seconds = self._profile_start_timeout(agent_profile)
+        if idempotency_key is not None:
+            now = self._clock()
+            with self._lock:
+                for key in [
+                    k for k, (at, _) in self._start_waits.items() if now - at > START_WAIT_SECONDS
+                ]:
+                    del self._start_waits[key]
+                if len(self._start_waits) >= MAX_START_WAITS:
+                    oldest = min(self._start_waits, key=lambda k: self._start_waits[k][0])
+                    del self._start_waits[oldest]
+                self._start_waits[(idempotency_key, agent_profile)] = (now, seconds)
+        return {"start_timeout_seconds": seconds}
 
-    def start_timeout(self, agent_profile: Optional[str] = None) -> int:
-        """Seconds a Start may take before the Shelf answers ``cao_timeout``
-        (``start_timeout_seconds``), with T resolved as CAO does: the larger of the poller's last
-        health read of ``provider_init_timeout`` and, when ``agent_profile`` is given, that
-        profile's own ``provider_init_timeout`` (read from CAO; none when it cannot be read)."""
-        server = self._poller.provider_init_timeout()
-        override = self._profile_init_timeout(agent_profile) if agent_profile else None
-        if override is None:
-            return start_timeout_seconds(server)
-        return start_timeout_seconds(max(server or DEFAULT_PROVIDER_INIT_TIMEOUT, override))
+    def start_timeout(self) -> int:
+        """The server-wide Start wait (``/profiles``' ``start_timeout_seconds``): CAO's
+        ``start_allowance_seconds`` from the poller's last health read, or
+        ``FALLBACK_START_ALLOWANCE`` when no read has said it, plus ``START_SETUP_MARGIN``."""
+        allowance = self._poller.start_allowance()
+        return (allowance or FALLBACK_START_ALLOWANCE) + START_SETUP_MARGIN
 
-    def _profile_init_timeout(self, agent_profile: str) -> Optional[int]:
-        try:
-            return self._writer().profile_init_timeout(agent_profile, PROFILE_READ_TIMEOUT)
-        except ShelfError:
-            # sizing a wait never fails the Start: CAO itself refuses a profile it cannot load
-            return None
+    def _profile_start_timeout(self, agent_profile: str) -> int:
+        if self._poller.start_allowance() is None:
+            # a CAO whose /health does not say it (2.7.0 or earlier, or none read yet) has no
+            # per-profile route either: the fixed fallback
+            return FALLBACK_START_ALLOWANCE + START_SETUP_MARGIN
+        allowance = self._writer().profile_allowance(agent_profile, START_ALLOWANCE_READ_TIMEOUT)
+        return allowance + START_SETUP_MARGIN
+
+    def _start_wait(self, idempotency_key: str, agent_profile: str) -> int:
+        """The wait reported for this dialog's key and profile, or (a caller that did not ask)
+        CAO's allowance read now. Raises, before anything is sent, when it cannot be read."""
+        now = self._clock()
+        with self._lock:
+            reported = self._start_waits.get((idempotency_key, agent_profile))
+        if reported is not None and now - reported[0] <= START_WAIT_SECONDS:
+            return reported[1]
+        return self._profile_start_timeout(agent_profile)
 
     # ---------------------------------------------------------------------------------- start
     def start(self, body: Any) -> Dict[str, Any]:
@@ -928,6 +926,11 @@ class Actions:
             first = self._started.get(memo)
         if first is not None:
             return dict(first[1])  # the browser retried: this is the first launch's answer
+        read_timeout = START_READ_TIMEOUT
+        if self._options.start_wait_from_cao:
+            # outside the try below: a failed allowance read is an error of its own, and the
+            # Start was not sent
+            read_timeout = float(self._start_wait(req["idempotency_key"], req["agent_profile"]))
         try:
             data = self._writer().create_session(
                 agent_profile=req["agent_profile"],
@@ -937,11 +940,7 @@ class Actions:
                 initial_message=req.get("message") or None,
                 idempotency_key=req["idempotency_key"],
                 model=model,
-                read_timeout=(
-                    float(self.start_timeout(req["agent_profile"]))
-                    if self._options.start_wait_from_cao
-                    else START_READ_TIMEOUT
-                ),
+                read_timeout=read_timeout,
             )
         except ShelfError as err:
             if err.code == "cao_timeout" and self._options.start_wait_from_cao:

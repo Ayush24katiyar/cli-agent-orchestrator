@@ -256,10 +256,12 @@ def profiles() -> Dict[str, Any]:
 
 @router.get("/profiles/{name}/start-timeout")
 @_guard
-def profile_start_timeout(name: str) -> Dict[str, Any]:
-    """The Start wait for one profile, which can set a provider_init_timeout above CAO's: the
-    page asks before a Start so that it waits as long as this backend does."""
-    return runtime()[3].profile_start_timeout(name)
+def profile_start_timeout(name: str, idempotency_key: Optional[str] = None) -> Dict[str, Any]:
+    """The Start wait for one profile, from CAO's own allowance: the page asks right before a
+    Start, with the dialog's ``idempotency_key``, and that Start waits exactly this long, so the
+    page (which waits longer) never gives up first. An error when CAO's allowance cannot be read;
+    the page then does not send the Start."""
+    return runtime()[3].profile_start_timeout(name, idempotency_key)
 
 
 @router.get("/history")

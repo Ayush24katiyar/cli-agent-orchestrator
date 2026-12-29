@@ -24,7 +24,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "fixtures"
@@ -142,6 +142,10 @@ class FakeCao:
         # GET /agents/profiles/{name}: the parsed profile, e.g. {"provider_init_timeout": 300}
         # (a listed profile without an entry answers its name only; any other name, 404)
         self.profile_details: Dict[str, Dict[str, Any]] = {}
+        # GET /agents/profiles/{name}/start-allowance: a profile's start_allowance_seconds (any
+        # other answers /health's), and the profiles it cannot load (400)
+        self.start_allowances: Dict[str, Any] = {}
+        self.unloadable_profiles: Set[str] = set()
         self.screen_outputs: Dict[str, str] = {}
         self.screen_mode = True
         # more /health fields, e.g. {"provider_init_timeout": 60} as a current CAO reports it
@@ -300,6 +304,18 @@ class FakeCao:
                 return 200, rows[: int(query.get("limit", "10"))]
             if seg == ["agents", "profiles"]:
                 return 200, self.profiles
+            if len(seg) == 4 and seg[:2] == ["agents", "profiles"] and seg[3] == "start-allowance":
+                # CAO after 2.7.0 (it says start_allowance_seconds on /health too); an older CAO
+                # has no such route. A profile it cannot load is a 400; any other, the server's.
+                if "start_allowance_seconds" not in self.health_extra:
+                    return 404, {"detail": "Not Found"}
+                name = urllib.parse.unquote(seg[2])
+                if name in self.unloadable_profiles:
+                    return 400, {"detail": f"Invalid agent profile: {name}"}
+                allowance = self.start_allowances.get(
+                    name, self.health_extra["start_allowance_seconds"]
+                )
+                return 200, {"provider_init_timeout": 60, "start_allowance_seconds": allowance}
             if len(seg) == 3 and seg[:2] == ["agents", "profiles"]:
                 name = urllib.parse.unquote(seg[2])  # as the server decodes a path parameter
                 if name in self.profile_details:

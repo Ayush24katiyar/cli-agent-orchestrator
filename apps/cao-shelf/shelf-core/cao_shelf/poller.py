@@ -21,7 +21,7 @@ from . import history as history_mod
 from . import tiering
 from .cao import SESSION_PREFIX, CaoClient, cao_session_name
 from .cao import init_timeout_value as _init_timeout
-from .cao import validate_cao_url
+from .cao import start_allowance_value, validate_cao_url
 from .errors import TRANSPORT_CODES, ShelfError
 from .ledger import Ledger
 from .validation import NAME_RE, TERMINAL_ID_RE
@@ -75,6 +75,7 @@ class _State:
     version: Optional[str] = None
     backend: Optional[str] = None
     init_timeout: Optional[int] = None  # CAO's provider_init_timeout from /health, when it says
+    start_allowance: Optional[int] = None  # CAO's start_allowance_seconds from /health, likewise
     health_at: float = -1e18
     listed: List[str] = field(default_factory=list)
     hidden: int = 0
@@ -181,6 +182,14 @@ class Poller:
         with self._lock:
             return self._st.init_timeout
 
+    def start_allowance(self) -> Optional[int]:
+        """CAO's ``start_allowance_seconds`` from the latest health read: how long CAO's own
+        clients wait for ``POST /sessions`` without a profile override. None when no health read
+        has said it (none yet, or a CAO of 2.7.0 or earlier, which has no per-profile
+        ``start-allowance`` route either)."""
+        with self._lock:
+            return self._st.start_allowance
+
     # ------------------------------------------------------------------ activity
     def active(self) -> bool:
         return self._clock() - self._last_touch <= ACTIVE_WINDOW
@@ -271,6 +280,7 @@ class Poller:
                 backend = info.get("terminal_backend")
                 st.backend = backend if isinstance(backend, str) else None
                 st.init_timeout = _init_timeout(info.get("provider_init_timeout"))
+                st.start_allowance = start_allowance_value(info.get("start_allowance_seconds"))
                 st.health_at = now
             except ShelfError as err:
                 if err.code in TRANSPORT_CODES:

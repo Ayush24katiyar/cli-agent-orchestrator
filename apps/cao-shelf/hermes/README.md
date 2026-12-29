@@ -19,11 +19,12 @@ no badge for a plugin item), the CAO address and version line, a new read of a w
 every 10 seconds, the **Sends at once:** label on suggested answers and the typed answer
 next to them.
 
-The Start request waits as long as the backend does for CAO (`start_timeout_seconds` from
-`/profiles`, 445 s at CAO's default `provider_init_timeout`, or the longer wait
-`/profiles/{name}/start-timeout` gives for a profile with its own `provider_init_timeout`) plus
-15 s, through the host's per-request `timeoutMs`; every other request keeps the Hermes default
-of 30 s.
+Right before each Start the page asks `/profiles/{name}/start-timeout` with the dialog's
+`idempotency_key`; the backend answers CAO's own allowance for that profile plus 15 s (445 s at
+CAO's default `provider_init_timeout`) and its Start with that key waits exactly that. The page
+waits 15 s longer, through the host's per-request `timeoutMs`, so it never gives up first. When
+the lookup fails, the Start is not sent and the error shows in the Start dialog. Every other
+request keeps the Hermes default of 30 s.
 
 The backend turns on the shared backend's host options (`HostOptions` in
 `../shelf-core/cao_shelf/actions.py`, set in `dashboard/plugin_api.py`): that long Start wait

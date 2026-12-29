@@ -704,7 +704,7 @@ def test_start_sends_the_profile_name_directory_key_and_message_body(rig: Action
         "idempotency_key": f"{1:032x}",
     }
     assert json.loads(rig.cao.bodies[-1] or b"{}") == {"initial_message": "hello there"}
-    # start may take as long as CAO's own start limit (start_timeout_seconds at CAO's default)
+    # a CAO that does not report its start allowance: the fixed fallback, 430 + 15 s
     assert 445.0 in rig.opener.timeouts
 
 

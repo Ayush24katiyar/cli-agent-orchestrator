@@ -51,6 +51,16 @@ def init_timeout_value(raw: Any) -> Optional[int]:
     return raw
 
 
+MAX_START_ALLOWANCE = 5 * MAX_INIT_TIMEOUT  # CAO's allowance is at most 4T + 60 s
+
+
+def start_allowance_value(raw: Any) -> Optional[int]:
+    """A ``start_allowance_seconds`` CAO reported: a whole number of seconds, 1 to five days."""
+    if isinstance(raw, bool) or not isinstance(raw, int) or not 1 <= raw <= MAX_START_ALLOWANCE:
+        return None
+    return raw
+
+
 def extract_cao_detail(body: bytes) -> Optional[str]:
     """Read the ``detail`` string from a CAO error body, bounded and sanitised."""
     if not body or len(body) > _CAO_DETAIL_MAX:
@@ -335,16 +345,24 @@ class CaoClient:
             raise ShelfError("cao_incompatible", "CAO inbox is not a list")
         return [r for r in data[:100] if isinstance(r, dict)]
 
-    def profile_init_timeout(self, name: str, read_timeout: float = READ_TIMEOUT) -> Optional[int]:
-        """The profile's own ``provider_init_timeout`` (``GET /agents/profiles/{name}``), or None
-        when it sets none. A profile CAO cannot load raises, as any other refused read."""
+    def profile_allowance(self, name: str, read_timeout: float = READ_TIMEOUT) -> int:
+        """CAO's ``start_allowance_seconds`` for a Start of profile ``name``
+        (``GET /agents/profiles/{name}/start-allowance``, in CAO releases after 2.7.0): how long
+        CAO's own clients wait for ``POST /sessions``. Anything else raises, a refused read as any
+        other and an answer without the number as ``cao_incompatible``: a Start is never sized
+        from a guess."""
         if not name or len(name) > 200:
-            return None
-        path = "/agents/profiles/" + urllib.parse.quote(name, safe="")
+            raise ShelfError("invalid_request", "agent_profile must be 1 to 200 characters")
+        path = "/agents/profiles/" + urllib.parse.quote(name, safe="") + "/start-allowance"
         data = self._request("GET", path, read_timeout=read_timeout)
-        if not isinstance(data, dict):
-            raise ShelfError("cao_incompatible", "CAO did not describe the profile")
-        return init_timeout_value(data.get("provider_init_timeout"))
+        value = (
+            start_allowance_value(data.get("start_allowance_seconds"))
+            if isinstance(data, dict)
+            else None
+        )
+        if value is None:
+            raise ShelfError("cao_incompatible", "CAO did not say how long the start may take")
+        return value
 
     def list_profiles(self) -> List[Dict[str, Any]]:
         data = self._request("GET", "/agents/profiles")
