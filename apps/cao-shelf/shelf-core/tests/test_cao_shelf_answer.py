@@ -1164,13 +1164,13 @@ def test_start_error_no_echo_of_request_values(rig: ActionsRig) -> None:
 
 
 def test_start_error_body_size_cap(rig: ActionsRig) -> None:
-    """pr-review F3 on #2048: a body over 1 KiB is not read, even when its detail would match.
+    """pr-review F3 on #2048: a body over 8 KiB is not read, even when its detail would match.
     The detail alone classifies (name_taken); the padding key only makes the body too big."""
     real_route = rig.cao._route
 
     def padded(method: str, path: str, query: Dict[str, str], body: Any) -> Any:
         if method == "POST" and path == "/sessions":
-            return 400, {"detail": "Session 'cao-x' already exists", "pad": "x" * 2000}
+            return 400, {"detail": "Session 'cao-x' already exists", "pad": "x" * 9000}
         return real_route(method, path, query, body)
 
     rig.cao._route = padded  # type: ignore[method-assign]
@@ -1179,6 +1179,17 @@ def test_start_error_body_size_cap(rig: ActionsRig) -> None:
     assert e.detail["reason"] == "unknown"
     _make_cao_fail(rig, 400, "Session 'cao-x' already exists")  # the same detail, unpadded
     assert err(rig.actions.start, _start_body(101)).detail["reason"] == "name_taken"
+
+
+def test_start_error_with_a_long_path_is_classified(rig: ActionsRig) -> None:
+    """pr-review F2 on #2048: a long working directory (here 3 KiB, so the body passes the old
+    1 KiB cap) is still classified, and its text is still not echoed."""
+    long_dir = "/work/" + "/".join(["a-rather-long-folder-name"] * 120)
+    assert len(long_dir) > 3000
+    _make_cao_fail(rig, 400, f"Working directory does not exist: {long_dir!r}")
+    e = err(rig.actions.start, _start_body())
+    assert e.detail == {"cao_status": 400, "reason": "directory_missing"}
+    assert "a-rather-long-folder-name" not in e.message
 
 
 @pytest.mark.parametrize(

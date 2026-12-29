@@ -36,7 +36,9 @@ _LOOPBACK_NAMES = ("127.0.0.1", "localhost", "::1")
 _CAO_NAME_RE = re.compile(r"cao-[A-Za-z0-9][A-Za-z0-9_-]{0,58}")
 _TERMINAL_ID_RE = re.compile(r"[a-f0-9]{8}")
 _OUTPUT_MODES = ("full", "last", "screen")
-_CAO_DETAIL_MAX = 1024
+# A start error names the session, the working directory and the profile, and CAO formats paths
+# with ``!r``: 1 KiB cut long ones off. The text is only classified, never shown.
+_CAO_DETAIL_MAX = 8192
 
 
 MAX_INIT_TIMEOUT = 86400  # a provider_init_timeout above a day is not believed
