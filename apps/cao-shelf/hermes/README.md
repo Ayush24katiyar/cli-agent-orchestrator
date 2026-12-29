@@ -20,8 +20,17 @@ every 10 seconds, the **Sends at once:** label on suggested answers and the type
 next to them.
 
 The Start request waits as long as the backend does for CAO (`start_timeout_seconds` from
-`/profiles`, 445 s at CAO's default `provider_init_timeout`) plus 15 s, through the host's
-per-request `timeoutMs`; every other request keeps the Hermes default of 30 s.
+`/profiles`, 445 s at CAO's default `provider_init_timeout`, or the longer wait
+`/profiles/{name}/start-timeout` gives for a profile with its own `provider_init_timeout`) plus
+15 s, through the host's per-request `timeoutMs`; every other request keeps the Hermes default
+of 30 s.
+
+The backend turns on the shared backend's host options (`HostOptions` in
+`../shelf-core/cao_shelf/actions.py`, set in `dashboard/plugin_api.py`): that long Start wait
+with `still_starting`, a reason for each refused Start, prompts read from the rendered screen
+(`mode=screen`) with Claude Code numbered menus as quick answers, a connect timeout counted as
+nothing sent, and shelf revisions numbered from the clock so a restart never reuses one. The
+Kiro Crew CAO Shelf leaves them off and keeps its own behaviour.
 
 This version does not have remote control (no chat, no relay routes). It does not read CAO
 output into a chat.

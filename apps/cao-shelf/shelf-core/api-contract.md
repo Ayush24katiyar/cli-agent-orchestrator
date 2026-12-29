@@ -31,10 +31,10 @@ test suites in one change.
 | `GET /api/sessions/{name}/history` | Closed helpers of one session, rebuilt from inbox rows. | `history.schema.json` | `GET /terminals/{conductor}/inbox/messages?limit=100&order=desc`: re-read on a request when the cache is older than 15 s (so a drawer shows a helper closed a moment ago); in the background at most once per 5 min per session and only when the conductor's `last_active` changed |
 | `GET /api/sessions/{name}/history/{terminal_id}/rows` | Up to 3 newest rows from one closed helper (bodies, live, never stored). | `history.schema.json#/$defs/HistoryRows` (`text` cut at 2000 chars) | same inbox read with a `sender_id` filter |
 | `GET /api/history` | Aggregate for "All history": every closed helper, newest first, with session name. | `history.schema.json#/$defs/AllHistory` | inbox reads for sessions whose cache is older than 15 s, oldest cache first, never more than 4 per call and none after 8 s of CAO time; a read that fails is skipped (and a transport failure ends the reads); `complete=false` while some session is unread or was not refreshed |
-| `GET /api/terminals/{id}/prompt` | What a waiting terminal is asking: last lines of output plus suggested answers. This is the only place the question text exists; the shelf has no `question` field. For `claude_code` terminals, suggested answers include numbered menu options parsed from the rendered screen. | `actions.schema.json#/$defs/PromptResponse` | `GET /terminals/{id}` then `GET /terminals/{id}/output?mode=screen` (falls back to `mode=full` on HTTP 422 from older CAO servers; the fallback is cached until the CAO version/backend changes or `HEALTH_INTERVAL` elapses; tail kept in memory 10 s, never logged) |
+| `GET /api/terminals/{id}/prompt` | What a waiting terminal is asking: last lines of output plus suggested answers. This is the only place the question text exists; the shelf has no `question` field. With the `screen_prompts` [host option](#host-options) (Hermes), suggested answers for `claude_code` terminals include numbered menu options parsed from the rendered screen. | `actions.schema.json#/$defs/PromptResponse` | `GET /terminals/{id}` then `GET /terminals/{id}/output?mode=full`; with `screen_prompts`, `mode=screen` instead (falling back to `mode=full` on HTTP 422 from older CAO servers; the fallback is cached until the CAO version/backend changes or `HEALTH_INTERVAL` elapses). Tail kept in memory 10 s, never logged |
 | `POST /api/sessions/{name}/ask` | Send a message to the conductor. `409 conflict_changed` when the conductor id changed, or when the session has no conductor (`conductor_missing`). The answer's `delivery` is what CAO did with it: `delivered`, `pending` (queued until the conductor is idle), `failed`, or `unknown` when the row could not be read back. | `AskResponse` | `GET /sessions/cao-<name>` (re-check conductor id; the first terminal's `caller_id` is read when not cached), `POST /terminals/{c}/inbox/messages?sender_id=cao-shelf&message=...`, then `GET /terminals/{c}/inbox/messages?limit=20&order=desc` to read the row's status |
-| `POST /api/terminals/{id}/answer` | Answer a waiting helper. | `AnswerResponse` | `GET /terminals/{id}` (must be `waiting_user_answer` now), `GET /terminals/{id}/output` (uncached, to check `prompt_token`; same screen/full mode rule as the prompt read), `POST /terminals/{id}/input?message=...` |
-| `GET /api/profiles` | Profiles for the Start dialog, and `start_timeout_seconds`: how long a Start may take (see [Start wait](#start-wait)). | `actions.schema.json#/$defs/Profiles` (`provider` is null when CAO states none) | `GET /agents/profiles` (cached 60 s); `start_timeout_seconds` is not cached |
+| `POST /api/terminals/{id}/answer` | Answer a waiting helper. | `AnswerResponse` | `GET /terminals/{id}` (must be `waiting_user_answer` now), `GET /terminals/{id}/output?mode=full` (uncached, to check `prompt_token`; with `screen_prompts`, the same screen/full mode rule as the prompt read), `POST /terminals/{id}/input?message=...` |
+| `GET /api/profiles` | Profiles for the Start dialog. With the `start_wait_from_cao` [host option](#host-options) (Hermes), also `start_timeout_seconds`: how long a Start may take (see [Start wait](#start-wait)). | `actions.schema.json#/$defs/Profiles` (`provider` is null when CAO states none) | `GET /agents/profiles` (cached 60 s); `start_timeout_seconds` is not cached |
 | `POST /api/sessions` | Start a session. The body must carry `idempotency_key` (16 to 64 of `[A-Za-z0-9_-]`), chosen by the page once per Start dialog and sent again on every retry. The backend passes it to CAO and answers a repeat of the same request (same key and fields) within 10 minutes with the first launch result without calling CAO again; a body without a key is `400`. An optional `model` (1 to 128 characters of `[A-Za-z0-9._:/-]`) selects the model for the session. The backend sends it as the `model` query parameter to CAO. Send `null` or leave the field out for no model override; an empty string is refused (`400 invalid_request`). CAO validates the value with the same character set. When the request includes a `model`, the response carries `model_honored` (`true`, `false`, or `null`): whether the provider applied the requested model. When no model was requested, the key is absent. The idempotency memo preserves the value. | `StartResponse` (HTTP 201) | `POST /sessions?agent_profile=..&provider=..&session_name=..&working_directory=..&model=..` with `initial_message` in the JSON body |
 | `POST /api/stop/plan` | Build the list a stop dialog shows. Writes nothing to CAO. | `StopPlan` | `GET /sessions/cao-<name>` per listed session |
 | `POST /api/stop/execute` | Stop exactly the listed sessions. | `StopExecuteResponse` | per session: `GET /sessions/cao-<name>`, then `DELETE /sessions/cao-<name>` |
@@ -95,6 +95,9 @@ test suites in one change.
   alone never changes it (`generated_at`, `last_good_at`, `snapshot_age_seconds` and every
   `idle_seconds` are left out of the change signature); a threshold the clock crosses (stale, warm) shows up as a tier or
   `warm` change and does bump it. A quiet fleet therefore gets the 40-byte stub on every poll.
+  The first projection is revision 1. A host whose backend can restart under an open page (Hermes)
+  starts the count from the clock instead ([host options](#host-options)), so a revision the page
+  kept from the last run never equals a current one and `?since=` cannot answer "unchanged" to it.
 * **`asks[].since`** is the terminal's `last_active`; CAO exposes no "waiting since" time, so
   `since_is_approximate` is always `true` and the UI says "about".
 * **`in_flight`** is set when the conductor is `processing` and a helper whose `caller_id` is the
@@ -139,14 +142,16 @@ test suites in one change.
 ### Answer and prompt semantics
 
 * `GET /api/terminals/{id}/prompt` returns `tail` (max 20 lines of 400 chars, control characters
-  removed) and `suggested`. The output is read with `mode=screen` first (rendered text, no ANSI
-  stripping needed); on HTTP 422 from an older CAO, falls back to `mode=full` (ANSI stripped). The
-  fallback is cached until the CAO version/backend changes or `HEALTH_INTERVAL` (300 s) elapses.
+  and ANSI removed) and `suggested`. The output is read with `mode=full`. With the `screen_prompts`
+  [host option](#host-options) (Hermes; Kiro Crew leaves it off), it is read with `mode=screen` first
+  (rendered text, no ANSI stripping needed); on HTTP 422 from an older CAO, it falls back to
+  `mode=full` (ANSI stripped). The fallback is cached until the CAO version/backend changes or
+  `HEALTH_INTERVAL` (300 s) elapses.
   `suggested` is non-empty only when the tail matches one of the recognised prompt shapes listed in
-  `cao_shelf/prompts.py` **and** the terminal's `provider` is one the shape was recorded on: today
-  the `mock_cli` `APPROVAL_REQUIRED: ... ` line (`y`/`n`) for provider `mock_cli`, and Claude Code
-  numbered menus for provider `claude_code`, **only from screen text** (never from the `mode=full`
-  fallback, where letters can be missing). A menu is recognised only when the
+  `cao_shelf/prompts.py` **and** the terminal's `provider` is one the shape was recorded on: the
+  `mock_cli` `APPROVAL_REQUIRED: ... ` line (`y`/`n`) for provider `mock_cli`, and, with
+  `screen_prompts` only, Claude Code numbered menus for provider `claude_code`, **only from screen
+  text** (never from the `mode=full` fallback, where letters can be missing). A menu is recognised only when the
   `↑/↓ to navigate · enter to select · esc to cancel` footer is the last non-blank line of the
   screen (a footer higher up can be agent text above a different dialog). Its options are the
   `N. label` lines in one number column directly above the footer, numbered 1, 2, 3, ...; lines
@@ -210,27 +215,52 @@ test suites in one change.
 
 ### Start wait
 
+Without the `start_wait_from_cao` [host option](#host-options) (Kiro Crew), the backend waits 30 s
+for CAO to answer `POST /sessions`; if that runs out, the answer is the plain `504 cao_timeout`
+(retryable) of any other read. What follows is the behaviour with the option (Hermes).
+
 CAO answers `POST /sessions` only once the provider's CLI is ready, and some providers wait much
 longer than `provider_init_timeout` (T): a Kiro v3 start can take up to 4T plus about 35 s,
-Antigravity and Qwen Code wait up to 10 + 2 × max(180, T) s, Kimi up to T + 2 × max(120, T) s. The
-backend waits for CAO's own bound for a successful start (`init_allowance` in CAO's
-`utils/init_allowance.py`): `max(4T, 10 + 2 max(180, T), T + 2 max(120, T)) + 60`, plus 15 s for
-what comes before the provider starts (Kiro's capability probe, the terminal). T is the
-`provider_init_timeout` from CAO's `GET /health`, which the poller already reads (at start, after
-an outage and every 5 minutes); a CAO that does not report it counts as its default, 60 s. At
-T = 60 s the wait is **445 s**; at T = 120 s it is 555 s. A profile with its own larger
-`provider_init_timeout` can outlast it: the backend does not read profiles.
+Antigravity and Qwen Code wait up to 10 + 2 × max(180, T) s, Kimi up to T + 2 × max(120, T) s and
+MiniMax Code up to T + max(120, T) s. The backend waits for CAO's own bound for a successful start
+(`init_allowance` in CAO's `utils/init_allowance.py`):
+`max(4T, 10 + 2 max(180, T), T + 2 max(120, T)) + 60`, plus 15 s for what comes before the
+provider starts (Kiro's capability probe, the terminal). T is resolved as CAO resolves it
+(`resolve_init_timeout`): the larger of the server's `provider_init_timeout`, from CAO's
+`GET /health`, which the poller already reads (at start, after an outage and every 5 minutes),
+and the started profile's own `provider_init_timeout`, read from `GET /agents/profiles/{name}`
+just before the Start (5 s read wait). A CAO whose `/health` does not report it counts as its
+default, 60 s; a profile that cannot be read, or sets none, adds nothing. At T = 60 s the wait is
+**445 s**; at T = 120 s it is 555 s; a profile with its own 300 s waits 1275 s.
 
-`GET /api/profiles` returns this number as `start_timeout_seconds`, so a page whose host cuts
-requests short can wait longer than the backend for a Start (the Hermes page waits that plus 15 s).
-The field is declared under `patternProperties` in the schema, not `properties`, so it is not in
-the generated `shelf-core/ui/types.ts`, an input of the committed Kiro Crew bundle; it is
-validated the same way.
+`GET /api/profiles` returns the server-wide number (no profile's own) as `start_timeout_seconds`,
+so a page whose host cuts requests short can wait longer than the backend for a Start. The Hermes
+host also has `GET /api/profiles/{name}/start-timeout`, `{"start_timeout_seconds": N}` with that
+profile's own value counted (a name of 1 to 200 characters without control characters, else
+`400 invalid_request`); the Hermes page asks it before each Start and waits the larger of the two
+plus 15 s. The `/profiles` field is declared under `patternProperties` in the schema, not
+`properties`, so it is not in the generated `shelf-core/ui/types.ts`, an input of the committed
+Kiro Crew bundle; it is validated the same way.
 
 If the wait still runs out, CAO may still be starting the session: the answer is `504
 cao_timeout` with `retryable` false and `detail.reason` `still_starting`. Nothing is remembered for
 that key, so a Start sent again with the same `idempotency_key` reaches CAO, whose idempotency
 decides what it returns.
+
+### Host options
+
+A host builds the shared backend with these options; each is off unless the host turns it on.
+Kiro Crew (`cao_shelf.http.App`) leaves them all off, so its behaviour is the one this contract
+had before they existed. The Hermes plugin (`hermes/dashboard/plugin_api.py` `_build`) turns them
+all on.
+
+| Option | Where | Off (Kiro Crew) | On (Hermes) |
+|---|---|---|---|
+| `start_wait_from_cao` | `HostOptions` in `cao_shelf/actions.py` | A Start waits 30 s; a timeout is the retryable `cao_timeout`; `/profiles` has no `start_timeout_seconds` | [Start wait](#start-wait): CAO's bound with the profile's own `provider_init_timeout`, `still_starting`, `start_timeout_seconds` |
+| `start_error_reasons` | `HostOptions` | A refused Start is `cao_error` with `detail.cao_status` only and one fixed message naming the usual causes | `detail.reason` and a fixed message per cause (see [Status codes](#status-codes)) |
+| `screen_prompts` | `HostOptions` | Prompts read with `mode=full`; quick answers only for the `mock_cli` approval line | `mode=screen` with the `mode=full` fallback; Claude Code numbered menus as quick answers |
+| `revision_base` | `Poller` | Revisions count from 1 | `restart_revision_base()`: from the clock in hundredths of a second, so a restart never reuses a revision |
+| `connect_timeout_not_sent` | `CaoClient` (and `CaoWriter`) | A connection not made within 2 s is `cao_timeout` | It is `cao_unreachable` with nothing sent: a Start that never reached CAO is not `still_starting`, and an answer that never reached CAO is not counted as answered |
 
 ## Status codes
 
@@ -246,11 +276,11 @@ decides what it returns.
 | Conductor changed, session changed since the plan | 409 | `conflict_changed` |
 | Plan unknown or older than 5 minutes | 409 | `plan_expired` |
 | `cao_url` not loopback http | 400 | `forbidden_host` |
-| CAO refused the connection, or did not accept it within 2 s (nothing was sent) | 502 | `cao_unreachable` (retryable) |
-| CAO did not answer in time after the request was sent (read 10 s; for session start see [Start wait](#start-wait)) | 504 | `cao_timeout` (retryable, except for a session start: `retryable` false, `detail.reason` `still_starting` and the message "CAO is still starting the session. It appears on the shelf if it starts; check the shelf before you start it again.", because CAO may still be starting it) |
+| CAO refused the connection, or (with `connect_timeout_not_sent`, Hermes) did not accept it within 2 s: nothing was sent | 502 | `cao_unreachable` (retryable) |
+| CAO did not answer in time (connect 2 s without `connect_timeout_not_sent`; read 10 s; for session start see [Start wait](#start-wait)) | 504 | `cao_timeout` (retryable; with `start_wait_from_cao` (Hermes), a session start's is not: `retryable` false, `detail.reason` `still_starting` and the message "CAO is still starting the session. It appears on the shelf if it starts; check the shelf before you start it again.", because CAO may still be starting it) |
 | CAO answered 401 or 403 | 502 | `cao_auth_required` |
 | CAO answered a shape this app does not understand (missing `terminals`, non-list `/sessions`) | 502 | `cao_incompatible` |
-| Any other CAO 4xx/5xx | 502 | `cao_error`, with `detail.cao_status` set to CAO's HTTP status. CAO's own text is never copied. Starting a session classifies the cause and sets `detail.reason` to one of `name_taken`, `directory_missing`, `profile_missing` (also when Kiro started its fallback agent instead of the profile), `profile_refused` (the profile is a Kiro fallback agent, which CAO never launches), `identity_unconfirmed` (kiro-cli started, but its header did not confirm which agent runs), `provider_invalid`, `provider_failed` (the Kiro capability probe found no usable kiro-cli, so the CLI did not start), `provider_not_ready` (a provider's start ran out of time: the CLI started but did not become ready, or the terminal's shell did not; the message names the provider and, when CAO's own wait follows `provider_init_timeout`, says to raise it, with its value when CAO's `/health` reports it) or `unknown`, each with a fixed message written by this app. New reasons can be added; a page treats a reason it does not know as `unknown` and shows `message` |
+| Any other CAO 4xx/5xx | 502 | `cao_error`, with `detail.cao_status` set to CAO's HTTP status. CAO's own text is never copied. Starting a session adds a fixed message naming the usual causes (name in use, directory missing, profile not installed). With `start_error_reasons` (Hermes), it classifies the cause instead and sets `detail.reason` to one of `name_taken`, `directory_missing`, `profile_missing` (also when Kiro started its fallback agent instead of the profile), `profile_refused` (the profile is a Kiro fallback agent, which CAO never launches), `identity_unconfirmed` (kiro-cli started, but its header did not confirm which agent runs), `provider_invalid`, `provider_failed` (the Kiro capability probe found no usable kiro-cli, so the CLI did not start), `provider_not_ready` (a provider's start ran out of time: the CLI started but did not become ready, or the terminal's shell did not; the message names the provider and, when CAO's own wait follows `provider_init_timeout`, says to raise it, with its value when CAO's `/health` reports it) or `unknown`, each with a fixed message written by this app. New reasons can be added; a page treats a reason it does not know as `unknown` and shows `message` |
 | Too many stop targets, or more than 4 history reads asked at once | 400 | `too_many` |
 | The session already has an active relay | 409 | `relay_exists`, with `detail.relay_id` and `detail.label` |
 | The session has no conductor (relay attach) | 409 | `no_conductor` |

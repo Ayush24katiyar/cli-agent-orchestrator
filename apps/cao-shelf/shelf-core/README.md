@@ -60,7 +60,7 @@ The package uses only the Python standard library (3.11 or newer). Nothing in it
 | `cao_shelf/auth.py` | Proxy-signature verification: v1 and v2 (with a nonce cache). Both are required. |
 | `cao_shelf/config.py` | Settings in `data/config.json` (mode 0600) and the atomic file writer. |
 | `cao_shelf/ledger.py` | On-disk ledger of closed helpers in `data/ledger.json` (mode 0600). The header holds the CAO address; a ledger of another address is renamed aside. Ids, counts and times only. |
-| `cao_shelf/prompts.py` | Prompt tail cleaning and the recognised prompt shapes (`mock_cli` yes/no and Claude Code numbered menus from rendered screen text). |
+| `cao_shelf/prompts.py` | Prompt tail cleaning and the recognised prompt shapes (`mock_cli` yes/no, and Claude Code numbered menus from rendered screen text for a host with `screen_prompts`). |
 | `cao_shelf/text.py` | Removes bidi, zero-width and C1 control characters. |
 | `cao_shelf/gateway.py` | Calls to the Kiro Crew gateway for relay chats. Loopback only. |
 | `cao_shelf/validation.py` | Closed-schema validator for request bodies. Unknown fields are rejected. |
@@ -142,19 +142,26 @@ socket use an in-process fake CAO (`tests/cao_shelf_support.py`).
   and only when the conductor's `last_active` moved. "All history" reads at most 4 sessions
   per call and none after 8 s of CAO time, oldest cache first. A failed read leaves that
   session's cache as it was and the answer marked incomplete.
-* A failed Start returns `cao_error` with `detail.cao_status`, `detail.reason` (the cause,
-  read from CAO's error text with patterns anchored to CAO's fixed wording; the list is in
-  [api-contract.md](api-contract.md#status-codes)) and a fixed message for that reason. CAO's
-  text is never copied. Start accepts an optional `model` (1 to 128 characters of
+* A host chooses some behaviours with `HostOptions` (`cao_shelf/actions.py`), the `Poller`'s
+  `revision_base` and the `CaoClient`'s `connect_timeout_not_sent`. All are off by default,
+  which is the Kiro Crew host (`cao_shelf/http.py` `App`); the Hermes plugin turns them all
+  on. See [api-contract.md](api-contract.md#host-options).
+* A failed Start returns `cao_error` with `detail.cao_status` and a fixed message. With the
+  `start_error_reasons` option (Hermes) it also has `detail.reason` (the cause, read from
+  CAO's error text, at most 8 KiB of it, with patterns anchored to CAO's fixed wording; the
+  list is in [api-contract.md](api-contract.md#status-codes)) and a fixed message for that
+  reason. CAO's text is never copied. Start accepts an optional `model` (1 to 128 characters of
   `[A-Za-z0-9._:/-]`). When set, the backend sends it as the `model` query parameter to
   CAO's `POST /sessions`. Send `null` or leave the field out for no model override; an empty
   string is refused.
-* A Start waits for CAO as long as CAO's own bound for a successful start, from the
-  `provider_init_timeout` CAO's `GET /health` reports (`start_timeout_seconds` in
-  `cao_shelf/actions.py`): 445 s at CAO's default of 60 s. `GET /api/profiles` returns it as
-  `start_timeout_seconds`. If that runs out, the answer is `504 cao_timeout` with `retryable`
-  false and `detail.reason` `still_starting`: CAO may still be starting the session. A
-  provider that ran out of its own start time is `detail.reason` `provider_not_ready`. See
+* A Start waits 30 s for CAO. With the `start_wait_from_cao` option (Hermes) it waits as long
+  as CAO's own bound for a successful start, from the larger of the `provider_init_timeout`
+  CAO's `GET /health` reports and the started profile's own (`start_timeout_seconds` in
+  `cao_shelf/actions.py`): 445 s at CAO's default of 60 s. `GET /api/profiles` then returns
+  the server-wide value as `start_timeout_seconds`. If that runs out, the answer is
+  `504 cao_timeout` with `retryable` false and `detail.reason` `still_starting`: CAO may
+  still be starting the session. A provider that ran out of its own start time is
+  `detail.reason` `provider_not_ready` (with `start_error_reasons`). See
   [api-contract.md](api-contract.md#start-wait).
 * `GET /health` of CAO is read at start, after an outage and every 5 minutes (not every
   minute): the design budget of about 2.75 requests per tick leaves no room for it.

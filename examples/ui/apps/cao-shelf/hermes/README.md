@@ -49,16 +49,19 @@ The plugin has two halves: a Python backend (`dashboard/plugin_api.py`) and a pa
    it answers 401.
 4. The plugin route checks that the body is JSON, is `application/json`, and is at most
    64 KiB.
-5. The `cao_shelf.actions` module re-reads the terminal and its full output from CAO to
-   confirm the prompt has not changed.
+5. The `cao_shelf.actions` module re-reads the terminal and its output from CAO to confirm
+   the prompt has not changed: the rendered screen (`mode=screen`) when CAO has it, the full
+   output (`mode=full`) from a CAO that refuses `mode=screen` (`Actions._fresh_tail`).
 6. If the prompt matches, it sends `POST /terminals/{id}/input` to `cao-server`.
 7. The response flows back through Hermes to the page.
 
 **Polling cadence.** The page requests the shelf again after the `interval_seconds` of the
 last response (the `poll_seconds` setting, 5 by default). Each request after the first sends
 the last revision it saw (`GET /shelf?since=N`); when nothing changed, the backend answers
-`unchanged` and the page keeps its cards. After an action, the page reads the whole shelf
-again. While the browser reports the page hidden (`document.visibilityState`), it sends no
+`unchanged` and the page keeps its cards. The plugin numbers revisions from the clock
+(hundredths of a second), so after Hermes restarts the plugin, a revision the open page kept
+from before is never a current one, and the page gets the whole shelf. After an action, the
+page reads the whole shelf again. While the browser reports the page hidden (`document.visibilityState`), it sends no
 requests; it reads again at once when the page shows.
 After an error, it waits two times
 longer each time, up to 60 seconds. If no request arrives
@@ -280,8 +283,9 @@ Do this only when a terminal status is `waiting_user_answer`.
    (**about *N* min**). Click **Show prompt** to see the lines before it.
 2. Answer:
    - Click a suggested answer after **Sends at once:** (**Approve** / **Deny** for
-     `mock_cli`; numbered menu options for `claude_code` when CAO supports `mode=screen`
-     (older CAO servers show no suggestions for Claude Code)). The page sends it at once.
+     `mock_cli`; on this plugin, numbered menu options for `claude_code` when CAO supports
+     `mode=screen` (older CAO servers show no suggestions for Claude Code)). The page sends it
+     at once.
      There is no second click.
    - Or type an answer (at most 2,000 characters) next to them, then click **Send answer**.
 
@@ -328,10 +332,18 @@ fails, the dialog shows why; click **Start** again in the same dialog (same requ
 second session).
 
 CAO answers a Start only once the CLI is ready, which can take minutes. **Start** reads
-**Starting...** until then. The page waits as long as the backend does (`start_timeout_seconds`
-from `GET /api/plugins/cao-shelf/profiles`, 445 s at CAO's default `provider_init_timeout` of
-60 s) plus 15 s, in place of the Hermes default of 30 s. Only the Start waits longer; every
-other request keeps the Hermes default.
+**Starting...** until then. The page waits as long as the backend does plus 15 s, in place of
+the Hermes default of 30 s: `start_timeout_seconds` from `GET /api/plugins/cao-shelf/profiles`
+(445 s at CAO's default `provider_init_timeout` of 60 s), or, when the chosen profile sets its
+own larger `provider_init_timeout`, the longer wait that
+`GET /api/plugins/cao-shelf/profiles/{name}/start-timeout` says (the page asks it just before
+the Start). Only the Start waits longer; every other request keeps the Hermes default.
+
+The long Start wait, the reasons below, the `mode=screen` prompt read and the Claude Code menu
+answers are options of the shared backend that this plugin turns on (`HostOptions` in
+`cao_shelf/actions.py`, set in `dashboard/plugin_api.py`). The Kiro Crew CAO Shelf leaves them
+off and keeps its own behaviour: a 30 s Start wait, one message for a refused Start, and quick
+answers for `mock_cli` only.
 
 - **CAO is still starting the session. It appears on the shelf if it starts; check the shelf
   before you start it again.** The backend's wait ran out while CAO was still at work. Watch
