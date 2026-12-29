@@ -269,6 +269,13 @@ def test_profile_name_is_quoted_and_checked(tmp_path: Path) -> None:
     )
 
 
+def test_start_timeout_covers_minimax_code(tmp_path: Path) -> None:
+    """Copilot on #2048: MiniMax Code waits a shell wait of T, then max(120, T)
+    (providers/minimax_code.py ``initialize``); the Start wait covers it, as Kimi's does."""
+    for t in (1, 30, 60, 120, 600, 3600):
+        assert start_timeout_seconds(t) > t + max(120, t) + 60
+
+
 # ------------------------------------------------------------------ Hermes: restart-safe revisions
 def _poller(tmp: Path, now: List[float], base: int = 0) -> Poller:
     cao = sup.FakeCao("busy")

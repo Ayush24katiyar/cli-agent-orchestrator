@@ -154,6 +154,8 @@ def start_timeout_seconds(provider_init_timeout: Optional[int]) -> int:
       ``max(180, T)`` (``READY_TIMEOUT_FLOOR_S``): 370 s at T = 60. Qwen Code has the same shape
       (``SHELL_WAIT_TIMEOUT_S`` 10, ``READY_TIMEOUT_S`` 180).
     * Kimi: a shell wait of T, then two phases each capped at ``max(120, T)``: 300 s at T = 60.
+    * MiniMax Code: a shell wait of T, then one readiness phase capped at ``max(120, T)``, inside
+      Kimi's bound.
     * Copilot (a shell wait of up to 2T, a 10 s trust wait, a 60 s readiness loop), Hermes and
       OpenCode (T + 120 s), and Cursor, Grok, OMP and Vibe (at most 2T) are inside these bounds.
 
