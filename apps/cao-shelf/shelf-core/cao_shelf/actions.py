@@ -124,6 +124,8 @@ PROFILE_CACHE_SECONDS = 60.0
 START_RESULT_SECONDS = 600.0  # a retry inside this time gets the first launch's answer
 MAX_START_RESULTS = 100
 ASK_DELIVERY_ROWS = 20
+START_READ_TIMEOUT = 30.0  # a Start's read wait when the host leaves ``start_wait_from_cao`` off
+PROFILE_READ_TIMEOUT = 5.0  # reading one profile's provider_init_timeout before a Start
 MAX_ENCODED_QUERY = 12000
 WORKING_STATUSES = ("processing", "waiting_user_answer")
 
@@ -158,8 +160,9 @@ def start_timeout_seconds(provider_init_timeout: Optional[int]) -> int:
     So the bound is ``max(4T, 10 + 2 max(180, T), T + 2 max(120, T))``, plus CAO's 60 s for
     confirming a first message, plus ``START_SETUP_MARGIN`` for what comes before the provider
     starts (Kiro's 5 s capability probe, the terminal itself). That is 445 s at CAO's default T of
-    60 s. When /health does not report T (an older CAO), the default is used. A profile with its
-    own larger ``provider_init_timeout`` can still outlast this: the Shelf does not read profiles.
+    60 s. When /health does not report T (an older CAO), the default is used. T is the larger of
+    the server's value and the started profile's own ``provider_init_timeout``, as CAO resolves it
+    (``utils/init_allowance.resolve_init_timeout``); ``Actions.start_timeout`` passes that T.
     """
     t = provider_init_timeout if provider_init_timeout else DEFAULT_PROVIDER_INIT_TIMEOUT
     bound = max(
@@ -401,7 +404,7 @@ class CaoWriter(CaoClient):
         initial_message: Optional[str],
         idempotency_key: str,
         model: Optional[str] = None,
-        read_timeout: float = float(start_timeout_seconds(None)),
+        read_timeout: float = START_READ_TIMEOUT,
     ) -> Dict[str, Any]:
         for text in (agent_profile, working_directory, initial_message or ""):
             self._fits(text)
@@ -508,6 +511,34 @@ def _text_ok(*values: Optional[str]) -> None:
             raise ShelfError("invalid_request", "control characters are not allowed")
 
 
+@dataclass(frozen=True)
+class HostOptions:
+    """Behaviours a host turns on. Every one is off by default, which is how the Kiro Crew host
+    has always behaved; the Hermes host turns them all on (``HERMES_OPTIONS``).
+
+    ``start_wait_from_cao``: a Start waits as long as CAO may take (``start_timeout_seconds`` from
+    /health's ``provider_init_timeout`` and the profile's own), says ``still_starting`` (not
+    retryable) when that runs out, and ``/profiles`` says ``start_timeout_seconds``. Off: a Start
+    waits ``START_READ_TIMEOUT`` and a timeout is the plain retryable ``cao_timeout``.
+
+    ``start_error_reasons``: a refused Start is classified (``detail.reason`` and a fixed message
+    per cause, ``_classify_start_error``). Off: one fixed message and ``detail.cao_status`` only.
+
+    ``screen_prompts``: a waiting prompt is read with ``mode=screen`` when CAO has it (``full``
+    otherwise), and a Claude Code numbered menu on that screen gets its options as quick answers.
+    Off: the prompt is read with ``mode=full`` and only ``prompts.suggest`` answers are offered.
+    """
+
+    start_wait_from_cao: bool = False
+    start_error_reasons: bool = False
+    screen_prompts: bool = False
+
+
+HERMES_OPTIONS = HostOptions(
+    start_wait_from_cao=True, start_error_reasons=True, screen_prompts=True
+)
+
+
 class Actions:
     def __init__(
         self,
@@ -516,7 +547,9 @@ class Actions:
         writer_factory: WriterFactory,
         *,
         clock: Callable[[], float] = time.time,
+        options: HostOptions = HostOptions(),
     ) -> None:
+        self._options = options
         self._poller = poller
         self._settings = settings
         self._factory = writer_factory
@@ -712,7 +745,7 @@ class Actions:
         return list(tail), digest, is_screen
 
     def _fresh_tail(self, writer: CaoWriter, tid: str) -> Tuple[List[str], str, bool]:
-        if self._should_try_screen():
+        if self._options.screen_prompts and self._should_try_screen():
             try:
                 output = writer.get_output(tid, "screen")
                 self._mark_screen(True)
@@ -818,7 +851,7 @@ class Actions:
         with self._lock:
             cached = self._profiles
         if cached is not None and now - cached[0] < PROFILE_CACHE_SECONDS:
-            return {"profiles": cached[1], "start_timeout_seconds": self.start_timeout()}
+            return self._profiles_reply(cached[1])
         out = []
         for row in self._writer().list_profiles():
             desc = row.get("description")
@@ -832,12 +865,39 @@ class Actions:
             )
         with self._lock:
             self._profiles = (now, out)
-        return {"profiles": out, "start_timeout_seconds": self.start_timeout()}
+        return self._profiles_reply(out)
 
-    def start_timeout(self) -> int:
-        """Seconds a Start may take before the Shelf answers ``cao_timeout``, from the
-        ``provider_init_timeout`` of the poller's last health read (``start_timeout_seconds``)."""
-        return start_timeout_seconds(self._poller.provider_init_timeout())
+    def _profiles_reply(self, rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+        if not self._options.start_wait_from_cao:
+            return {"profiles": rows}
+        return {"profiles": rows, "start_timeout_seconds": self.start_timeout()}
+
+    def profile_start_timeout(self, agent_profile: str) -> Dict[str, Any]:
+        """``{"start_timeout_seconds": n}`` for a Start of ``agent_profile``: what a page of a
+        host with ``start_wait_from_cao`` waits for when the profile's own
+        ``provider_init_timeout`` is above the server's (``/profiles`` says the server's)."""
+        if not isinstance(agent_profile, str) or not 1 <= len(agent_profile) <= 200:
+            raise ShelfError("invalid_request", "agent_profile must be 1 to 200 characters")
+        _text_ok(agent_profile)
+        return {"start_timeout_seconds": self.start_timeout(agent_profile)}
+
+    def start_timeout(self, agent_profile: Optional[str] = None) -> int:
+        """Seconds a Start may take before the Shelf answers ``cao_timeout``
+        (``start_timeout_seconds``), with T resolved as CAO does: the larger of the poller's last
+        health read of ``provider_init_timeout`` and, when ``agent_profile`` is given, that
+        profile's own ``provider_init_timeout`` (read from CAO; none when it cannot be read)."""
+        server = self._poller.provider_init_timeout()
+        override = self._profile_init_timeout(agent_profile) if agent_profile else None
+        if override is None:
+            return start_timeout_seconds(server)
+        return start_timeout_seconds(max(server or DEFAULT_PROVIDER_INIT_TIMEOUT, override))
+
+    def _profile_init_timeout(self, agent_profile: str) -> Optional[int]:
+        try:
+            return self._writer().profile_init_timeout(agent_profile, PROFILE_READ_TIMEOUT)
+        except ShelfError:
+            # sizing a wait never fails the Start: CAO itself refuses a profile it cannot load
+            return None
 
     # ---------------------------------------------------------------------------------- start
     def start(self, body: Any) -> Dict[str, Any]:
@@ -875,10 +935,14 @@ class Actions:
                 initial_message=req.get("message") or None,
                 idempotency_key=req["idempotency_key"],
                 model=model,
-                read_timeout=float(self.start_timeout()),
+                read_timeout=(
+                    float(self.start_timeout(req["agent_profile"]))
+                    if self._options.start_wait_from_cao
+                    else START_READ_TIMEOUT
+                ),
             )
         except ShelfError as err:
-            if err.code == "cao_timeout":
+            if err.code == "cao_timeout" and self._options.start_wait_from_cao:
                 # The request reached CAO, which may still be starting the session: this is not a
                 # failure, and a blind retry is not offered. A retry with the same key is still
                 # answered by CAO's idempotency, so it cannot start a second session.
@@ -890,6 +954,11 @@ class Actions:
                 ) from None
             if err.code != "cao_error":
                 raise
+            if not self._options.start_error_reasons:
+                # CAO's own text is never copied into a message (it could echo the request); the
+                # code and the HTTP status stay in ``detail`` and the message names the usual
+                # causes.
+                raise ShelfError("cao_error", _GENERIC_START_MESSAGE, detail=err.detail) from None
             # CAO's own text is never copied into a message (it could echo the request); the
             # reason and the HTTP status stay in ``detail`` and the message is a fixed string
             # chosen by this app for each classified cause.

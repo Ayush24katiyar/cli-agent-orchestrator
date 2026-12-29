@@ -45,7 +45,7 @@ if not (_BACKEND / "cao_shelf" / "__init__.py").is_file():
 if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
-from cao_shelf.actions import Actions, CaoWriter  # noqa: E402
+from cao_shelf.actions import HERMES_OPTIONS, Actions, CaoWriter  # noqa: E402
 from cao_shelf.cao import CaoClient  # noqa: E402
 from cao_shelf.config import ConfigStore  # noqa: E402
 from cao_shelf.errors import ShelfError  # noqa: E402
@@ -79,15 +79,19 @@ def _build(data: Path) -> tuple:
     data.mkdir(mode=0o700, parents=True, exist_ok=True)
     config = ConfigStore(data / "config.json")
     ledger = Ledger(data / "ledger.json", enabled=bool(config.get()["persist_history"]))
+    # This host turns on the shelf-core behaviours the Kiro Crew host leaves off (HostOptions):
+    # the long Start wait, classified Start errors, prompts read from the rendered screen, and a
+    # connect timeout counted as nothing sent.
     poller = Poller(
-        lambda url, obs: CaoClient(url, observer=obs),
+        lambda url, obs: CaoClient(url, observer=obs, connect_timeout_not_sent=True),
         config.get,
         ledger,
     )
     actions = Actions(
         poller,
         config.get,
-        lambda url, obs: CaoWriter(url, observer=obs),
+        lambda url, obs: CaoWriter(url, observer=obs, connect_timeout_not_sent=True),
+        options=HERMES_OPTIONS,
     )
     poller.start()
     return config, ledger, poller, actions
@@ -247,6 +251,14 @@ async def config_put(request: Request) -> Any:
 @_guard
 def profiles() -> Dict[str, Any]:
     return runtime()[3].profiles()
+
+
+@router.get("/profiles/{name}/start-timeout")
+@_guard
+def profile_start_timeout(name: str) -> Dict[str, Any]:
+    """The Start wait for one profile, which can set a provider_init_timeout above CAO's: the
+    page asks before a Start so that it waits as long as this backend does."""
+    return runtime()[3].profile_start_timeout(name)
 
 
 @router.get("/history")

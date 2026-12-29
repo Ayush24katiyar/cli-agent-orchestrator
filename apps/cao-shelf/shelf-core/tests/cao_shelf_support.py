@@ -139,6 +139,9 @@ class FakeCao:
             {"name": "developer", "description": "writes code", "source": "built-in"},
             {"name": "supervisor", "description": "coordinates"},
         ]
+        # GET /agents/profiles/{name}: the parsed profile, e.g. {"provider_init_timeout": 300}
+        # (a listed profile without an entry answers its name only; any other name, 404)
+        self.profile_details: Dict[str, Dict[str, Any]] = {}
         self.screen_outputs: Dict[str, str] = {}
         self.screen_mode = True
         # more /health fields, e.g. {"provider_init_timeout": 60} as a current CAO reports it
@@ -297,6 +300,13 @@ class FakeCao:
                 return 200, rows[: int(query.get("limit", "10"))]
             if seg == ["agents", "profiles"]:
                 return 200, self.profiles
+            if len(seg) == 3 and seg[:2] == ["agents", "profiles"]:
+                name = urllib.parse.unquote(seg[2])  # as the server decodes a path parameter
+                if name in self.profile_details:
+                    return 200, {"name": name, **self.profile_details[name]}
+                if any(p["name"] == name for p in self.profiles):
+                    return 200, {"name": name}
+                return 404, {"detail": f"Agent profile not found: {name}"}
         if method == "POST":
             if len(seg) == 4 and seg[0] == "terminals" and seg[2:] == ["inbox", "messages"]:
                 if seg[1] not in self.terminals:
@@ -590,7 +600,7 @@ class Stack:
 
 
 # ------------------------------------------------------------------ in-process steering rig
-from cao_shelf.actions import Actions, CaoWriter  # noqa: E402
+from cao_shelf.actions import Actions, CaoWriter, HostOptions  # noqa: E402
 from cao_shelf.cao import CaoClient  # noqa: E402
 from cao_shelf.config import DEFAULTS  # noqa: E402
 from cao_shelf.ledger import Ledger  # noqa: E402
@@ -601,8 +611,14 @@ class ActionsRig:
     """Poller and Actions on a fake clock over ``FakeCao`` with no sockets."""
 
     def __init__(
-        self, tmp: Path, day: str = "busy", settings: Optional[Dict[str, Any]] = None
+        self,
+        tmp: Path,
+        day: str = "busy",
+        settings: Optional[Dict[str, Any]] = None,
+        options: HostOptions = HostOptions(),
     ) -> None:
+        """``options`` are the host's (``HostOptions``): the default is the Kiro Crew host's, and a
+        test of a Hermes-host behaviour passes ``HERMES_OPTIONS``."""
         self.cao = FakeCao(day)
         self.now = clock_of(day).timestamp()
         self.settings: Dict[str, Any] = dict(DEFAULTS, **(settings or {}))
@@ -618,6 +634,7 @@ class ActionsRig:
             lambda: self.settings,
             lambda url, obs: CaoWriter(url, self.opener, observer=obs),
             clock=lambda: self.now,
+            options=options,
         )
 
     def warm(self, ticks: int = 6) -> "ActionsRig":

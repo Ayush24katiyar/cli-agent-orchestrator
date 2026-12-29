@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import pytest
-from cao_shelf.actions import START_SETUP_MARGIN, start_timeout_seconds
+from cao_shelf.actions import HERMES_OPTIONS, START_SETUP_MARGIN, start_timeout_seconds
 from cao_shelf.errors import ShelfError
 from cao_shelf_support import ActionsRig, validate
 
@@ -21,7 +21,7 @@ STILL = (
 
 
 def _rig(tmp_path: Path, health: Optional[Dict[str, Any]] = None) -> ActionsRig:
-    r = ActionsRig(tmp_path, "busy")
+    r = ActionsRig(tmp_path, "busy", options=HERMES_OPTIONS)
     r.cao.health_extra = dict(health or {})
     return r.warm()
 
@@ -172,11 +172,14 @@ def test_a_same_key_start_after_the_timeout_goes_to_cao_with_that_key(tmp_path: 
 
 
 def _real_writer(rig: ActionsRig, port: int) -> None:
-    """Start through the real loopback opener, with a short read wait."""
+    """Start through the real loopback opener, as the Hermes host builds it, with a short read
+    wait."""
     from cao_shelf.actions import CaoWriter
 
-    rig.actions._factory = lambda url, obs: CaoWriter(f"http://127.0.0.1:{port}", observer=obs)
-    rig.actions.start_timeout = lambda: 0.3  # type: ignore[method-assign]
+    rig.actions._factory = lambda url, obs: CaoWriter(
+        f"http://127.0.0.1:{port}", observer=obs, connect_timeout_not_sent=True
+    )
+    rig.actions.start_timeout = lambda *_: 0.3  # type: ignore[method-assign]
 
 
 def test_a_read_timeout_on_a_real_socket_is_still_starting(tmp_path: Path) -> None:

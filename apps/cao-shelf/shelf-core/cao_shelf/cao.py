@@ -39,6 +39,16 @@ _OUTPUT_MODES = ("full", "last", "screen")
 _CAO_DETAIL_MAX = 1024
 
 
+MAX_INIT_TIMEOUT = 86400  # a provider_init_timeout above a day is not believed
+
+
+def init_timeout_value(raw: Any) -> Optional[int]:
+    """A ``provider_init_timeout`` CAO reported: a whole number of seconds, 1 to a day."""
+    if isinstance(raw, bool) or not isinstance(raw, int) or not 1 <= raw <= MAX_INIT_TIMEOUT:
+        return None
+    return raw
+
+
 def extract_cao_detail(body: bytes) -> Optional[str]:
     """Read the ``detail`` string from a CAO error body, bounded and sanitised."""
     if not body or len(body) > _CAO_DETAIL_MAX:
@@ -174,10 +184,14 @@ class CaoClient:
         opener: Optional[Any] = None,
         *,
         observer: Optional[Callable[[str, str], None]] = None,
+        connect_timeout_not_sent: bool = False,
     ) -> None:
         self.base_url = validate_cao_url(base_url)
         self._opener = opener if opener is not None else build_opener()
         self._observer = observer
+        # A host option (the Hermes host sets it): a connection not made within CONNECT_TIMEOUT is
+        # ``cao_unreachable`` with nothing sent. Off, it is the ``cao_timeout`` of a read timeout.
+        self._connect_timeout_not_sent = connect_timeout_not_sent
 
     # ------------------------------------------------------------------ transport
     def _request(
@@ -232,8 +246,9 @@ class CaoClient:
                 "cao_incompatible", "CAO answered with something that is not JSON"
             ) from None
 
-    @staticmethod
-    def _transport_error(reason: Any) -> ShelfError:
+    def _transport_error(self, reason: Any) -> ShelfError:
+        if isinstance(reason, ConnectTimeout) and not self._connect_timeout_not_sent:
+            return ShelfError("cao_timeout", "CAO did not answer in time")
         if isinstance(reason, (TimeoutError, socket.timeout)):
             return ShelfError("cao_timeout", "CAO did not answer in time")
         err = ShelfError("cao_unreachable", "CAO is not reachable")
@@ -317,6 +332,17 @@ class CaoClient:
         if not isinstance(data, list):
             raise ShelfError("cao_incompatible", "CAO inbox is not a list")
         return [r for r in data[:100] if isinstance(r, dict)]
+
+    def profile_init_timeout(self, name: str, read_timeout: float = READ_TIMEOUT) -> Optional[int]:
+        """The profile's own ``provider_init_timeout`` (``GET /agents/profiles/{name}``), or None
+        when it sets none. A profile CAO cannot load raises, as any other refused read."""
+        if not name or len(name) > 200:
+            return None
+        path = "/agents/profiles/" + urllib.parse.quote(name, safe="")
+        data = self._request("GET", path, read_timeout=read_timeout)
+        if not isinstance(data, dict):
+            raise ShelfError("cao_incompatible", "CAO did not describe the profile")
+        return init_timeout_value(data.get("provider_init_timeout"))
 
     def list_profiles(self) -> List[Dict[str, Any]]:
         data = self._request("GET", "/agents/profiles")

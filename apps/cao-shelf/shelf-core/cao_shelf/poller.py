@@ -19,7 +19,9 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from . import history as history_mod
 from . import tiering
-from .cao import SESSION_PREFIX, CaoClient, cao_session_name, validate_cao_url
+from .cao import SESSION_PREFIX, CaoClient, cao_session_name
+from .cao import init_timeout_value as _init_timeout
+from .cao import validate_cao_url
 from .errors import TRANSPORT_CODES, ShelfError
 from .ledger import Ledger
 from .validation import NAME_RE, TERMINAL_ID_RE
@@ -88,16 +90,6 @@ def _slim(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         }
         for r in rows
     ]
-
-
-MAX_INIT_TIMEOUT = 86400  # a provider_init_timeout above a day is not believed
-
-
-def _init_timeout(raw: Any) -> Optional[int]:
-    """``provider_init_timeout`` from CAO's /health: a whole number of seconds, 1 to a day."""
-    if isinstance(raw, bool) or not isinstance(raw, int) or not 1 <= raw <= MAX_INIT_TIMEOUT:
-        return None
-    return raw
 
 
 class Poller:

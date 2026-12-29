@@ -293,6 +293,7 @@ def recorded(client, monkeypatch):
         ("/status", ("poller", "status", ())),
         ("/config", ("config", "get", ())),
         ("/profiles", ("actions", "profiles", ())),
+        ("/profiles/my%20dev/start-timeout", ("actions", "profile_start_timeout", ("my dev",))),
         ("/sessions/payments-fix/history", ("poller", "history", ("payments-fix",))),
         ("/history", ("poller", "history_all", ())),
         (
@@ -411,6 +412,9 @@ class _StubWriter:
     def list_profiles(self):
         return [{"name": "developer", "description": "writes code"}]
 
+    def profile_init_timeout(self, name, read_timeout):
+        return None
+
     def create_session(self, **kwargs):
         self.read_timeouts.append(kwargs["read_timeout"])
         raise self.start_error
@@ -447,3 +451,27 @@ def test_a_start_cao_is_still_running_is_a_504_that_is_not_retryable(client, mon
     assert error["message"].startswith("CAO is still starting the session.")
     assert error["detail"] == {"reason": "still_starting"}
     assert writer.read_timeouts == [445.0]  # no provider_init_timeout read: CAO's default 60 s
+
+
+def test_the_runtime_turns_on_the_hermes_host_options(client):
+    """The shelf-core behaviours the Kiro Crew host leaves off are this host's (HostOptions)."""
+    from cao_shelf.actions import HERMES_OPTIONS
+
+    _, _, poller, actions = plugin_api.runtime()
+    assert actions._options == HERMES_OPTIONS
+    for client_of in (poller._factory, actions._factory):
+        assert client_of("http://127.0.0.1:9889", None)._connect_timeout_not_sent is True
+
+
+def test_a_profile_start_wait_follows_its_own_init_timeout(client, monkeypatch):
+    """Copilot on #2048: CAO waits max(server, profile) provider_init_timeout."""
+    _, _, poller, actions = plugin_api.runtime()
+    writer = _StubWriter()
+    monkeypatch.setattr(writer, "profile_init_timeout", lambda name, read_timeout: 300)
+    monkeypatch.setattr(actions, "_writer", lambda: writer)
+    monkeypatch.setattr(poller, "provider_init_timeout", lambda: 60)
+    response = client.get("/api/plugins/cao-shelf/profiles/slow-one/start-timeout")
+    assert response.status_code == 200
+    assert response.json() == {"start_timeout_seconds": 1275}  # 4 x 300 + 75
+    bad = client.get("/api/plugins/cao-shelf/profiles/bad%07name/start-timeout")
+    assert bad.status_code == 400 and bad.json()["error"]["code"] == "invalid_request"

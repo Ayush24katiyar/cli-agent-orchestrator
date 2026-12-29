@@ -13,6 +13,7 @@ from typing import Any, Dict, List
 import cao_shelf_support as sup
 import pytest
 from cao_shelf import prompts
+from cao_shelf.actions import HERMES_OPTIONS
 from cao_shelf.errors import ShelfError
 from cao_shelf_support import ActionsRig, validate
 
@@ -22,8 +23,10 @@ WAITING = "b94da5c6"  # the tester in payments-fix, waiting_user_answer on the b
 @pytest.fixture(params=[True, False], ids=["screen", "full-fallback"])
 def rig(tmp_path: Path, request: pytest.FixtureRequest) -> ActionsRig:
     """pr-review F12 on #2048: every prompt and answer test runs twice, against a CAO with
-    ``mode=screen`` (rendered, escape-free text) and against an older one that answers it 422."""
-    r = ActionsRig(tmp_path, "busy")
+    ``mode=screen`` (rendered, escape-free text) and against an older one that answers it 422.
+    Both with the Hermes host's options; test_cao_shelf_host_options.py has the Kiro Crew host's
+    (the defaults)."""
+    r = ActionsRig(tmp_path, "busy", options=HERMES_OPTIONS)
     r.cao.screen_mode = request.param
     r.warm()
     real = r.cao._route
@@ -1393,7 +1396,7 @@ MENU_FIXTURE = (sup.FIXTURES / "screens" / "claude_code_menu.txt").read_text()
 
 
 def _screen_rig(tmp_path: Path, *, screen_mode: bool = True) -> ActionsRig:
-    r = ActionsRig(tmp_path, "busy")
+    r = ActionsRig(tmp_path, "busy", options=HERMES_OPTIONS)
     r.cao.screen_mode = screen_mode
     r.cao.terminals[WAITING]["provider"] = "claude_code"
     r.cao.screen_outputs[WAITING] = MENU_FIXTURE
@@ -1518,13 +1521,13 @@ def test_prompt_changed_digest_with_screen(tmp_path: Path) -> None:
 
 
 def test_mock_cli_unchanged_with_screen_mode(tmp_path: Path) -> None:
-    rig = ActionsRig(tmp_path, "busy").warm()
+    rig = ActionsRig(tmp_path, "busy", options=HERMES_OPTIONS).warm()
     got = rig.actions.prompt(WAITING)
     assert got["suggested"] == [{"label": "Approve", "send": "y"}, {"label": "Deny", "send": "n"}]
 
 
 def test_mock_cli_suggest_works_on_screen_text(tmp_path: Path) -> None:
-    rig = ActionsRig(tmp_path, "busy").warm()
+    rig = ActionsRig(tmp_path, "busy", options=HERMES_OPTIONS).warm()
     rig.cao.screen_outputs[WAITING] = "line one\nAPPROVAL_REQUIRED: push to origin?\n"
     got = rig.actions.prompt(WAITING)
     assert got["suggested"] == [{"label": "Approve", "send": "y"}, {"label": "Deny", "send": "n"}]
