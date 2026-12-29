@@ -41,6 +41,11 @@ unaffected.
   [Tool Restrictions](tool-restrictions.md#cross-provider-inheritance)).
   Its `instance_label` is the operator's name for this server
   (`CAO_INSTANCE_LABEL`, null when unset), which the web UI shows in its header.
+  `provider_init_timeout` is the init budget this server applies, and
+  `start_allowance_seconds` is how long a client should wait for `POST /sessions`
+  without a profile override of it (`utils/init_allowance.py` `init_allowance`, the
+  budget `cao launch` and the MCP servers wait; 430 s at the default 60 s). Releases after
+  CAO 2.7.0 report it; 2.7.0 and earlier do not.
 - `GET /.well-known/oauth-protected-resource` publishes OAuth protected
   resource metadata when applicable.
 
@@ -285,6 +290,15 @@ applied or rejected. An incompatible replay or stale refresh returns 409.
   body: each one always carries `type` and `required`, and carries `default`,
   `description` and `enum` only when set, in declaration order. See
   [Workflow step params](agent-profile.md#workflow-step-params).
+- `GET /agents/profiles/{name}/start-allowance` returns
+  `{"provider_init_timeout": T, "start_allowance_seconds": N}` for a `POST /sessions`
+  of that profile: T is the larger of the server's `provider_init_timeout` and the
+  profile's own, and N is the client allowance at T (`utils/init_allowance.py`
+  `profile_start_allowance`). A profile that is not installed gives the server's
+  values; one that exists but cannot be loaded is a 400 (or a 500 for a read
+  error), never the server-only bound. Requires `cao:read`, `cao:write`, or
+  `cao:admin`. The CAO Shelf for Hermes sizes its Start wait from it. Releases
+  after CAO 2.7.0 have it.
 - `GET /agents/profiles/search` ranks installed, loadable profiles by capability
   using the same service as `cao profile find`.
 - `GET /agents/profiles/templates` lists public template metadata (`name` and

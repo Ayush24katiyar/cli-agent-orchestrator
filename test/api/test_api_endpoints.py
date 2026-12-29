@@ -115,6 +115,60 @@ class TestHealthCheck:
         assert response.status_code == 200
         assert response.json()["provider_init_timeout"] == 180
 
+    def test_health_reports_the_servers_start_allowance(self, client):
+        """PR #2048: the allowance CAO's own clients wait for a create, computed by
+        ``utils.init_allowance`` from the server's value, so the CAO Shelf does not
+        copy the formula."""
+        from cli_agent_orchestrator.utils.init_allowance import init_allowance
+
+        settings = {"provider_init_timeout": 180}
+        with patch(
+            "cli_agent_orchestrator.services.settings_service.get_server_settings",
+            return_value=settings,
+        ):
+            response = client.get("/health")
+        assert response.status_code == 200
+        assert response.json()["start_allowance_seconds"] == init_allowance(None, settings)
+        assert response.json()["start_allowance_seconds"] == 4 * 180 + 60
+
+    def test_profile_start_allowance_follows_the_profiles_own_timeout(self, client):
+        from types import SimpleNamespace
+
+        from cli_agent_orchestrator.utils.agent_profiles import ProfileSource
+
+        profile = SimpleNamespace(provider_init_timeout=300)
+        with (
+            patch(
+                "cli_agent_orchestrator.services.settings_service.get_server_settings",
+                return_value={"provider_init_timeout": 60},
+            ),
+            patch(
+                "cli_agent_orchestrator.utils.agent_profiles.load_launch_profile",
+                return_value=(profile, ProfileSource.INSTALLED),
+            ),
+        ):
+            response = client.get("/agents/profiles/slow-agent/start-allowance")
+        assert response.status_code == 200
+        assert response.json() == {"provider_init_timeout": 300, "start_allowance_seconds": 1260}
+
+    @pytest.mark.parametrize("error, code", [(ValueError("bad"), 400), (OSError("disk"), 500)])
+    def test_profile_start_allowance_of_an_unreadable_profile_is_an_error(
+        self, client, error, code
+    ):
+        """Never the server-only bound for a profile whose own override could not be read."""
+        with (
+            patch(
+                "cli_agent_orchestrator.services.settings_service.get_server_settings",
+                return_value={"provider_init_timeout": 60},
+            ),
+            patch(
+                "cli_agent_orchestrator.utils.agent_profiles.load_launch_profile",
+                side_effect=error,
+            ),
+        ):
+            response = client.get("/agents/profiles/broken/start-allowance")
+        assert response.status_code == code
+
     def test_health_reports_terminal_backend_herdr(self, client):
         """GET /health reports terminal_backend='herdr' when server uses HerdrBackend."""
         from cli_agent_orchestrator.backends.herdr_backend import HerdrBackend
