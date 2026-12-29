@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { makeApi, toShelfError, messageOf, startTimeoutMs, type RestOptions, START_TIMEOUT_FALLBACK_SECONDS, START_TIMEOUT_MARGIN_SECONDS } from '../src/api'
+import { makeApi, toShelfError, messageOf, startTimeoutMs, type RestOptions, START_TIMEOUT_MARGIN_SECONDS, START_WAIT_UNKNOWN_MESSAGE } from '../src/api'
 
 describe('toShelfError', () => {
   it('extracts a shelf-core error envelope', () => {
@@ -91,74 +91,75 @@ describe('makeApi', () => {
     })
   })
 
-  it("start asks the profile's Start wait, then sends POST /sessions", async () => {
-    const { rest, calls } = mockRest()
-    const api = makeApi(rest)
-    await api.start({ idempotency_key: 'k', agent_profile: 'my dev', working_directory: '/tmp' })
-    expect(calls.map(c => `${c.method} ${c.path}`)).toEqual(['GET /profiles/my%20dev/start-timeout', 'POST /sessions'])
-  })
-
-  it('start waits the backend Start time plus the margin, the fallback before /profiles says it', async () => {
+  /** A rest whose start-timeout lookup answers `lookup()`; every other call answers {}. */
+  function startRest(lookup: () => Promise<unknown>) {
     const seen: Array<{ path: string; o?: RestOptions }> = []
-    let profilesReply: unknown = { profiles: [], start_timeout_seconds: 505 }
     const rest = vi.fn((path: string, o?: RestOptions) => {
       seen.push({ path, o })
-      return Promise.resolve(path === '/profiles' ? profilesReply : {})
-    })
-    const startWait = () => seen.filter(c => c.path === '/sessions').pop()?.o?.timeoutMs
-    const api = makeApi(rest)
-    await api.start({ idempotency_key: 'k', agent_profile: 'dev', working_directory: '/tmp' })
-    expect(startWait()).toBe((START_TIMEOUT_FALLBACK_SECONDS + START_TIMEOUT_MARGIN_SECONDS) * 1000)
-    await api.profiles()
-    await api.start({ idempotency_key: 'k', agent_profile: 'dev', working_directory: '/tmp' })
-    expect(startWait()).toBe((505 + START_TIMEOUT_MARGIN_SECONDS) * 1000)
-    // an older backend's reply without the field keeps the last value; a bad one falls back
-    profilesReply = { profiles: [] }
-    await api.profiles()
-    await api.start({ idempotency_key: 'k', agent_profile: 'dev', working_directory: '/tmp' })
-    expect(startWait()).toBe((505 + START_TIMEOUT_MARGIN_SECONDS) * 1000)
-    profilesReply = { profiles: [], start_timeout_seconds: 'soon' }
-    await api.profiles()
-    await api.start({ idempotency_key: 'k', agent_profile: 'dev', working_directory: '/tmp' })
-    expect(startWait()).toBe((START_TIMEOUT_FALLBACK_SECONDS + START_TIMEOUT_MARGIN_SECONDS) * 1000)
-    // no other call sets its own timeout
-    await api.ask('s', { message: 'm', conductor_id: 'c' })
-    expect(seen.filter(c => c.path !== '/sessions').map(c => c.o?.timeoutMs).filter(t => t !== undefined)).toEqual([])
-  })
-
-  it("start waits a profile's own longer Start wait, never a shorter one, and goes on when it cannot be read", async () => {
-    const seen: Array<{ path: string; o?: RestOptions }> = []
-    let own: () => Promise<unknown> = () => Promise.resolve({ start_timeout_seconds: 975 })
-    const rest = vi.fn((path: string, o?: RestOptions) => {
-      seen.push({ path, o })
-      if (path === '/profiles') return Promise.resolve({ profiles: [], start_timeout_seconds: 505 })
-      if (path.endsWith('/start-timeout')) return own()
+      if (path.includes('/start-timeout')) return lookup()
       return Promise.resolve({})
     })
-    const startWait = () => seen.filter(c => c.path === '/sessions').pop()?.o?.timeoutMs
+    return { rest, seen, starts: () => seen.filter(c => c.path === '/sessions') }
+  }
+
+  it("start asks the profile's Start wait with the dialog's key, then sends POST /sessions", async () => {
+    const { rest, seen } = startRest(() => Promise.resolve({ start_timeout_seconds: 445 }))
+    const api = makeApi(rest)
+    await api.start({ idempotency_key: 'k e/y', agent_profile: 'my dev', working_directory: '/tmp' })
+    expect(seen.map(c => `${c.o?.method || 'GET'} ${c.path}`)).toEqual([
+      'GET /profiles/my%20dev/start-timeout?idempotency_key=k%20e%2Fy',
+      'POST /sessions',
+    ])
+  })
+
+  it('start waits longer than the backend: the reported wait plus the margin, and only the Start sets a timeout', async () => {
+    // Copilot on #2048: the backend's Start with this key waits exactly the reported seconds
+    // (Actions._start_wait), so page wait = backend wait + 15 s > backend wait.
+    for (const backendWait of [445, 1275, 3615]) {
+      const { rest, seen, starts } = startRest(() => Promise.resolve({ start_timeout_seconds: backendWait }))
+      const api = makeApi(rest)
+      await api.start({ idempotency_key: 'k', agent_profile: 'dev', working_directory: '/tmp' })
+      const pageWaitMs = starts()[0].o?.timeoutMs ?? 0
+      expect(pageWaitMs).toBe((backendWait + START_TIMEOUT_MARGIN_SECONDS) * 1000)
+      expect(pageWaitMs).toBeGreaterThan(backendWait * 1000)
+      expect(seen.filter(c => c.path !== '/sessions').map(c => c.o?.timeoutMs).filter(t => t !== undefined)).toEqual([])
+    }
+    // /profiles no longer sizes a Start: its server-wide number is ignored
+    const { rest, starts } = startRest(() => Promise.resolve({ start_timeout_seconds: 1275 }))
     const api = makeApi(rest)
     await api.profiles()
     await api.start({ idempotency_key: 'k', agent_profile: 'slow', working_directory: '/tmp' })
-    expect(startWait()).toBe((975 + START_TIMEOUT_MARGIN_SECONDS) * 1000)
-    own = () => Promise.resolve({ start_timeout_seconds: 100 })
-    await api.start({ idempotency_key: 'k', agent_profile: 'dev', working_directory: '/tmp' })
-    expect(startWait()).toBe((505 + START_TIMEOUT_MARGIN_SECONDS) * 1000)
-    own = () => Promise.reject({ error: { code: 'not_found', message: 'gone' } })
-    await api.start({ idempotency_key: 'k', agent_profile: 'dev', working_directory: '/tmp' })
-    expect(startWait()).toBe((505 + START_TIMEOUT_MARGIN_SECONDS) * 1000)
-    own = () => Promise.resolve({ start_timeout_seconds: 'later' })
-    await api.start({ idempotency_key: 'k', agent_profile: 'dev', working_directory: '/tmp' })
-    expect(startWait()).toBe((505 + START_TIMEOUT_MARGIN_SECONDS) * 1000)
-    expect(seen.filter(c => c.path === '/sessions').length).toBe(4)
+    expect(starts()[0].o?.timeoutMs).toBe((1275 + START_TIMEOUT_MARGIN_SECONDS) * 1000)
   })
 
-  it('startTimeoutMs refuses a value that is not a positive number', () => {
-    const fallback = (START_TIMEOUT_FALLBACK_SECONDS + START_TIMEOUT_MARGIN_SECONDS) * 1000
-    expect(startTimeoutMs(0)).toBe(fallback)
-    expect(startTimeoutMs(-5)).toBe(fallback)
-    expect(startTimeoutMs(Number.NaN)).toBe(fallback)
-    expect(startTimeoutMs(null)).toBe(fallback)
+  it('a failed wait lookup is the Start error, and no Start is sent', async () => {
+    // Copilot on #2048: never a shorter server-only wait when the profile's own could not be read
+    const failed = { status: 504, error: { code: 'cao_timeout', message: 'CAO did not answer in time', retryable: true } }
+    const cases: Array<[() => Promise<unknown>, string, boolean]> = [
+      [() => Promise.reject(failed), 'CAO did not answer in time', true],
+      [() => Promise.resolve({ error: { code: 'cao_error', message: 'CAO refused the request', retryable: false } }), 'CAO refused the request', false],
+      [() => Promise.reject(new Error('network')), 'network', true],
+      [() => Promise.resolve({ start_timeout_seconds: 'later' }), START_WAIT_UNKNOWN_MESSAGE, true],
+      [() => Promise.resolve({}), START_WAIT_UNKNOWN_MESSAGE, true],
+      [() => Promise.resolve({ start_timeout_seconds: 0 }), START_WAIT_UNKNOWN_MESSAGE, true],
+      [() => Promise.resolve(null), START_WAIT_UNKNOWN_MESSAGE, true],
+    ]
+    for (const [lookup, message, retryable] of cases) {
+      const { rest, starts } = startRest(lookup)
+      const api = makeApi(rest)
+      const err = await api.start({ idempotency_key: 'k', agent_profile: 'dev', working_directory: '/tmp' }).then(
+        () => null,
+        e => toShelfError(e),
+      )
+      expect(err?.message).toBe(message)
+      expect(err?.retryable).toBe(retryable)
+      expect(starts()).toEqual([])
+    }
+  })
+
+  it('startTimeoutMs adds the margin', () => {
     expect(startTimeoutMs(100)).toBe((100 + START_TIMEOUT_MARGIN_SECONDS) * 1000)
+    expect(startTimeoutMs(0.5)).toBe(15500)
   })
 
   it('stopPlan sends POST /stop/plan', async () => {

@@ -226,14 +226,13 @@ function Section({ title, count, empty, children }) {
     count === 0 ? empty ? /* @__PURE__ */ jsx("p", { className: "cs-none", children: empty }) : null : /* @__PURE__ */ jsx("div", { className: "cs-grid", children })
   ] });
 }
-const START_TIMEOUT_FALLBACK_SECONDS = 445;
 const START_TIMEOUT_MARGIN_SECONDS = 15;
+const START_WAIT_UNKNOWN_MESSAGE = "The CAO Shelf backend did not say how long a Start may take, so the Start was not sent. Try again.";
 function isSeconds(seconds) {
   return typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0;
 }
 function startTimeoutMs(seconds) {
-  const s = isSeconds(seconds) ? seconds : START_TIMEOUT_FALLBACK_SECONDS;
-  return Math.round((s + START_TIMEOUT_MARGIN_SECONDS) * 1e3);
+  return Math.round((seconds + START_TIMEOUT_MARGIN_SECONDS) * 1e3);
 }
 function toShelfError(e) {
   const err = e;
@@ -267,7 +266,6 @@ async function call(rest, path, options) {
   return result;
 }
 function makeApi(rest) {
-  let startSeconds = void 0;
   return {
     shelf: (since) => call(rest, since === null ? "/shelf" : `/shelf?since=${since}`),
     history: (name) => call(rest, `/sessions/${enc(name)}/history`),
@@ -276,20 +274,20 @@ function makeApi(rest) {
     prompt: (id) => call(rest, `/terminals/${enc(id)}/prompt`),
     ask: (name, body) => call(rest, `/sessions/${enc(name)}/ask`, { method: "POST", body }),
     answer: (id, body) => call(rest, `/terminals/${enc(id)}/answer`, { method: "POST", body }),
-    profiles: () => call(rest, "/profiles").then((r) => {
-      if (r && r.start_timeout_seconds !== void 0) startSeconds = r.start_timeout_seconds;
-      return r;
-    }),
-    // only the Start waits past the host's default: CAO answers it after the CLI is ready. A profile
-    // can set its own provider_init_timeout above CAO's, so its wait is asked for first; when that
-    // read fails, the /profiles wait stands.
+    profiles: () => call(rest, "/profiles"),
+    // Only the Start waits past the host's default: CAO answers it after the CLI is ready. Its wait
+    // is asked for right before each Start, with the dialog's idempotency key, and the backend's
+    // Start with that key waits exactly that many seconds (Actions._start_wait), so the page, which
+    // waits START_TIMEOUT_MARGIN_SECONDS longer, never gives up first. When the wait cannot be read,
+    // the Start is not sent: the lookup's error shows in the Start dialog, where it can be retried.
     start: async (body) => {
-      const own = await call(rest, `/profiles/${enc(body.agent_profile)}/start-timeout`).then(
-        (r) => r?.start_timeout_seconds,
-        () => void 0
-      );
-      const timeoutMs = isSeconds(own) ? Math.max(startTimeoutMs(startSeconds), startTimeoutMs(own)) : startTimeoutMs(startSeconds);
-      return call(rest, "/sessions", { method: "POST", body, timeoutMs });
+      const path = `/profiles/${enc(body.agent_profile)}/start-timeout?idempotency_key=${enc(body.idempotency_key)}`;
+      const reply = await call(rest, path);
+      const seconds = reply?.start_timeout_seconds;
+      if (!isSeconds(seconds)) {
+        throw { error: { code: "internal", message: START_WAIT_UNKNOWN_MESSAGE, retryable: true } };
+      }
+      return call(rest, "/sessions", { method: "POST", body, timeoutMs: startTimeoutMs(seconds) });
     },
     stopPlan: (body) => call(rest, "/stop/plan", { method: "POST", body }),
     stopExecute: (body) => call(rest, "/stop/execute", { method: "POST", body }),

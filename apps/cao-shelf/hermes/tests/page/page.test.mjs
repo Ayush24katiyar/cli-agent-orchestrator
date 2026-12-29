@@ -39,8 +39,12 @@ async function mount(routes) {
   plugin.register({
     rest: (path, opts = {}) => {
       calls.push({ path, method: opts.method || 'GET', body: opts.body, timeoutMs: opts.timeoutMs })
-      // the shelf poll sends ?since=<revision>; a route is keyed by its path without the query
-      const handler = routes[`${opts.method || 'GET'} ${path.split('?')[0]}`]
+      // the shelf poll sends ?since=<revision>; a route is keyed by its path without the query.
+      // A Start asks its wait first; unless a test routes it, it is the backend's 445 s.
+      const routeKey = `${opts.method || 'GET'} ${path.split('?')[0]}`
+      const handler =
+        routes[routeKey] ??
+        (/^GET \/profiles\/[^/]+\/start-timeout$/.test(routeKey) ? () => ({ start_timeout_seconds: 445 }) : undefined)
       if (!handler) return Promise.reject(new Error(`no route ${path}`))
       try {
         return Promise.resolve(handler(opts.body))
@@ -322,31 +326,63 @@ test('start: the Start waits the backend Start time plus 15 s, and only the Star
   assert.deepEqual(calls.filter(c => c.path !== '/sessions').map(c => c.timeoutMs).filter(t => t !== undefined), [])
 })
 
-test("start: a profile with its own longer provider_init_timeout gets that profile's wait", async () => {
-  // Copilot on #2048: CAO waits max(server, profile) provider_init_timeout for an installed profile
+test("start: the wait is asked with the dialog's key right before each Start, and the Start waits it plus 15 s", async () => {
+  // Copilot on #2048: the backend's Start with that key waits exactly what it reported, so the
+  // page (15 s longer) never gives up while the backend is still waiting for CAO
   await mount({
     'GET /shelf': () => shelf(UP, []),
     'GET /profiles': () => ({ profiles: [{ name: 'dev' }], start_timeout_seconds: 445 }),
-    'GET /profiles/dev/start-timeout': () => ({ start_timeout_seconds: 975 }),
+    'GET /profiles/dev/start-timeout': () => ({ start_timeout_seconds: 1275 }),
     'POST /sessions': () => ({ session: 's1', conductor_id: 'c1' })
   })
   await click(button('Start session'))
   await type(field('Working directory (required)'), '/tmp/x')
   await click(button('Start'))
-  assert.deepEqual(calls.filter(c => c.path.startsWith('/profiles/')).map(c => c.path), ['/profiles/dev/start-timeout'])
-  assert.equal(sent('/sessions')[0].timeoutMs, (975 + 15) * 1000)
+  const lookups = calls.filter(c => c.path.startsWith('/profiles/'))
+  const key = sent('/sessions')[0].body.idempotency_key
+  assert.deepEqual(lookups.map(c => c.path), [`/profiles/dev/start-timeout?idempotency_key=${encodeURIComponent(key)}`])
+  assert.ok(calls.indexOf(lookups[0]) < calls.indexOf(sent('/sessions')[0]), 'the lookup comes first')
+  assert.equal(sent('/sessions')[0].timeoutMs, (1275 + 15) * 1000)
 })
 
-test('start: a backend without start_timeout_seconds gets the fallback wait', async () => {
+test('start: a wait lookup that fails sends no Start and shows its error in the dialog, ready to retry', async () => {
+  // Copilot on #2048: a transient lookup failure must not leave the page with a shorter wait
+  let lookups = 0
+  await mount({
+    'GET /shelf': () => shelf(UP, []),
+    'GET /profiles': () => ({ profiles: [{ name: 'dev' }], start_timeout_seconds: 445 }),
+    'GET /profiles/dev/start-timeout': () => {
+      lookups++
+      if (lookups === 1) throw { status: 504, error: { code: 'cao_timeout', message: 'CAO did not answer in time', retryable: true } }
+      return { start_timeout_seconds: 1275 }
+    },
+    'POST /sessions': () => ({ session: 's1', conductor_id: 'c1' })
+  })
+  await click(button('Start session'))
+  await type(field('Working directory (required)'), '/tmp/x')
+  await click(button('Start'))
+  assert.equal(sent('/sessions').length, 0, 'no Start is sent')
+  assert.ok(dialog(), 'the dialog stays')
+  assert.ok(dialog().querySelector('[role=alert]').textContent.includes('CAO did not answer in time'))
+  assert.equal(field('Working directory (required)').value, '/tmp/x', 'what was typed is kept')
+  await click(button('Start'))
+  assert.equal(sent('/sessions').length, 1)
+  assert.equal(sent('/sessions')[0].timeoutMs, (1275 + 15) * 1000)
+  assert.equal(dialog(), null, 'the dialog closes once the Start answers')
+})
+
+test('start: a wait lookup without a number sends no Start', async () => {
   await mount({
     'GET /shelf': () => shelf(UP, []),
     'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
+    'GET /profiles/dev/start-timeout': () => ({ start_timeout_seconds: 'soon' }),
     'POST /sessions': () => ({ session: 's1', conductor_id: 'c1' })
   })
   await click(button('Start session'))
   await type(field('Working directory (required)'), '/tmp/x')
   await click(button('Start'))
-  assert.equal(sent('/sessions')[0].timeoutMs, (445 + 15) * 1000)
+  assert.equal(sent('/sessions').length, 0)
+  assert.ok(dialog().querySelector('[role=alert]').textContent.includes('did not say how long a Start may take'))
 })
 
 test('start: a Start CAO is still running keeps the dialog open and says to check the shelf', async () => {
