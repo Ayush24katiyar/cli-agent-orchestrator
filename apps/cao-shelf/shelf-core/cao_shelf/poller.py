@@ -92,6 +92,14 @@ def _slim(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     ]
 
 
+def restart_revision_base(clock: Callable[[], float] = time.time) -> int:
+    """A ``revision_base`` above every revision an earlier run of this backend gave: the wall
+    clock in hundredths of a second. It holds while a run bumps the revision fewer than 100 times
+    a second (a poll bumps it at most once, and polls are seconds apart) and the clock does not go
+    back. Twelve digits until the year 2286, which ``?since=`` accepts."""
+    return int(clock() * 100)
+
+
 class Poller:
     def __init__(
         self,
@@ -101,6 +109,7 @@ class Poller:
         *,
         clock: Callable[[], float] = time.time,
         wait: Optional[Callable[[float], Any]] = None,
+        revision_base: int = 0,
     ) -> None:
         self._factory = client_factory
         self._settings = settings
@@ -114,7 +123,10 @@ class Poller:
         self._wait = wait if wait is not None else self._wake.wait
         self._thread: Optional[threading.Thread] = None
         self._st = _State()
-        self._revision = 0
+        # The first projection is ``revision_base + 1``. A host whose backend restarts under an open
+        # page passes a base that grows across restarts (``restart_revision_base``), so a revision
+        # the page kept from the last run is never a current one, and ``?since=`` cannot match it.
+        self._revision = revision_base
         self._signature = ""
         self._ticks = 0
         self._last_touch = -1e18

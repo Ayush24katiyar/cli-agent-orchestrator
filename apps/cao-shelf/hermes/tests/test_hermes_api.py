@@ -455,10 +455,14 @@ def test_a_start_cao_is_still_running_is_a_504_that_is_not_retryable(client, mon
 
 def test_the_runtime_turns_on_the_hermes_host_options(client):
     """The shelf-core behaviours the Kiro Crew host leaves off are this host's (HostOptions)."""
+    import time
+
     from cao_shelf.actions import HERMES_OPTIONS
 
     _, _, poller, actions = plugin_api.runtime()
     assert actions._options == HERMES_OPTIONS
+    # revisions start from the clock (hundredths of a second), so a restart cannot reuse one
+    assert poller._revision >= int((time.time() - 3600) * 100)
     for client_of in (poller._factory, actions._factory):
         assert client_of("http://127.0.0.1:9889", None)._connect_timeout_not_sent is True
 

@@ -50,7 +50,7 @@ from cao_shelf.cao import CaoClient  # noqa: E402
 from cao_shelf.config import ConfigStore  # noqa: E402
 from cao_shelf.errors import ShelfError  # noqa: E402
 from cao_shelf.ledger import Ledger  # noqa: E402
-from cao_shelf.poller import Poller  # noqa: E402
+from cao_shelf.poller import Poller, restart_revision_base  # noqa: E402
 from cao_shelf.validation import check_name, check_terminal_id  # noqa: E402
 
 router = APIRouter()
@@ -80,12 +80,13 @@ def _build(data: Path) -> tuple:
     config = ConfigStore(data / "config.json")
     ledger = Ledger(data / "ledger.json", enabled=bool(config.get()["persist_history"]))
     # This host turns on the shelf-core behaviours the Kiro Crew host leaves off (HostOptions):
-    # the long Start wait, classified Start errors, prompts read from the rendered screen, and a
-    # connect timeout counted as nothing sent.
+    # the long Start wait, classified Start errors, prompts read from the rendered screen, a
+    # connect timeout counted as nothing sent, and revisions that a backend restart cannot reuse.
     poller = Poller(
         lambda url, obs: CaoClient(url, observer=obs, connect_timeout_not_sent=True),
         config.get,
         ledger,
+        revision_base=restart_revision_base(),
     )
     actions = Actions(
         poller,

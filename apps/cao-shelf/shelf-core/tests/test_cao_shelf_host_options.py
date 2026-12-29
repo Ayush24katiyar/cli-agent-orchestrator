@@ -4,8 +4,8 @@ Hermes host turns on that the other suites do not cover.
 The defaults are the behaviour shelf-core had before the options existed: a Start waits 30 s and
 a timeout is the plain retryable ``cao_timeout``, ``/profiles`` has no ``start_timeout_seconds``,
 a refused Start has one fixed message and ``detail.cao_status`` only, a prompt is read with
-``mode=full`` and only the ``mock_cli`` approval gets quick answers, and a connect timeout is a
-``cao_timeout``.
+``mode=full`` and only the ``mock_cli`` approval gets quick answers, a connect timeout is a
+``cao_timeout``, and the first revision is 1.
 """
 
 from __future__ import annotations
@@ -22,7 +22,10 @@ from cao_shelf.actions import (
     start_timeout_seconds,
 )
 from cao_shelf.cao import CaoClient
+from cao_shelf.config import DEFAULTS
 from cao_shelf.errors import ShelfError
+from cao_shelf.ledger import Ledger
+from cao_shelf.poller import Poller, restart_revision_base
 from cao_shelf_support import ActionsRig, validate
 
 WAITING = "b94da5c6"  # the tester in payments-fix, waiting_user_answer on the busy day
@@ -264,3 +267,46 @@ def test_profile_name_is_quoted_and_checked(tmp_path: Path) -> None:
     assert (
         client.profile_init_timeout("") is None and client.profile_init_timeout("x" * 201) is None
     )
+
+
+# ------------------------------------------------------------------ Hermes: restart-safe revisions
+def _poller(tmp: Path, now: List[float], base: int = 0) -> Poller:
+    cao = sup.FakeCao("busy")
+    opener = sup.FakeOpener(cao)
+    return Poller(
+        lambda url, obs: CaoClient(url, opener, observer=obs),
+        lambda: dict(DEFAULTS),
+        Ledger(tmp / "ledger.json", enabled=False),
+        clock=lambda: now[0],
+        revision_base=base,
+    )
+
+
+def test_a_restarted_backend_never_answers_unchanged_to_the_last_runs_revision(
+    tmp_path: Path,
+) -> None:
+    """Copilot on #2048: after a restart the counter began at 0 again, so a page's ``since=``
+    could match a new revision and the page kept obsolete cards."""
+    now = [sup.clock_of("busy").timestamp()]
+    first = _poller(tmp_path / "a", now, restart_revision_base(lambda: now[0]))
+    first.tick()
+    for _ in range(50):  # many changes in the first run
+        first._signature = ""
+        first.refresh_relays()
+    kept = first.shelf()["revision"]
+    now[0] += 30  # the backend restarts 30 s later
+    second = _poller(tmp_path / "b", now, restart_revision_base(lambda: now[0]))
+    second.tick()
+    assert second.shelf()["revision"] > kept
+    assert "unchanged" not in second.shelf(since=kept)
+    current = second.shelf()["revision"]
+    assert second.shelf(since=current) == {"revision": current, "unchanged": True}
+    assert len(str(restart_revision_base(lambda: 9_999_999_999))) == 12  # ?since= takes 12 digits
+
+
+def test_default_revisions_start_at_one(tmp_path: Path) -> None:
+    """Kiro Crew's revisions are unchanged: the first projection is revision 1."""
+    now = [sup.clock_of("busy").timestamp()]
+    poller = _poller(tmp_path, now)
+    poller.tick()
+    assert poller.shelf()["revision"] == 1
